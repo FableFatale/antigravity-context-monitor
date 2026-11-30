@@ -706,7 +706,7 @@ const DEFAULT_AUTO_COMPACT = {
   sendKey: 'enter', // 'enter' | 'ctrl_enter'
   subagentOffload: true,
   postCompactLedger: true,
-  idleGuardEnabled: true,
+  idleGuardEnabled: false,
   idleGuardMode: 'auto', // 'auto' | 'manual'
   idleGuardMinK: 120,
   idleGuardResetMin: 5,
@@ -963,11 +963,11 @@ function runPowerShellCompact(mode, toastMeta = null, options = {}) {
       'try { if ([System.Windows.Forms.Clipboard]::ContainsText()) { $oldClip = [System.Windows.Forms.Clipboard]::GetText() } } catch {}',
       '[System.Windows.Forms.Clipboard]::SetText("/compact")',
       '[System.Windows.Forms.SendKeys]::SendWait("^v")',
-      'Start-Sleep -Milliseconds 140',
+      'Start-Sleep -Milliseconds 240',
       '[System.Windows.Forms.SendKeys]::SendWait("{ENTER}")',
-      'Start-Sleep -Milliseconds 140',
+      'Start-Sleep -Milliseconds 220',
       `[System.Windows.Forms.SendKeys]::SendWait("${submitKeySeq}")`,
-      'Start-Sleep -Milliseconds 130',
+      'Start-Sleep -Milliseconds 150',
       ...(keepClipboard ? [] : ['if ($null -ne $oldClip) { try { [System.Windows.Forms.Clipboard]::SetText($oldClip) } catch {} }']),
     ];
 
@@ -1112,8 +1112,8 @@ function runPowerShellCompact(mode, toastMeta = null, options = {}) {
     const encoded = Buffer.from(psScript, 'utf16le').toString('base64');
     execFile(
       'powershell.exe',
-      ['-NoProfile', '-STA', '-EncodedCommand', encoded],
-      { timeout: timeoutMs, encoding: 'utf8' },
+      ['-NoProfile', '-WindowStyle', 'Hidden', '-STA', '-EncodedCommand', encoded],
+      { timeout: timeoutMs, encoding: 'utf8', windowsHide: true },
       (err, stdout, stderr) => {
         if (err) {
           resolve({
@@ -1162,12 +1162,14 @@ function escapeAppleScriptString(str) {
 export async function runMacOsCompact(mode, toastMeta = null, options = {}) {
   const execFn = options._execFileAsync || execFileAsync;
   const execInFn = options._execFileWithInput || execFileWithInput;
+  const requireForeground = Boolean(options.requireForeground);
+  const minInputIdleMs = Math.max(0, Number(options.minInputIdleMs) || 0);
   const keepClipboard = Boolean(options.keepClipboard);
   const sendKey = VALID_SEND_KEYS.has(options.sendKey)
     ? options.sendKey
     : (VALID_SEND_KEYS.has(autoCompactConfig.sendKey) ? autoCompactConfig.sendKey : 'enter');
 
-  const sendKeystrokes = async () => {
+  const sendKeystrokes = async ({ activateApp = false } = {}) => {
     const prevClipRes = await execFn('pbpaste', [], { timeout: 2000 });
     const prevClip = prevClipRes.ok ? prevClipRes.stdout : null;
 
@@ -1181,18 +1183,24 @@ export async function runMacOsCompact(mode, toastMeta = null, options = {}) {
     }
 
     const submitLine = sendKey === 'ctrl_enter'
-      ? 'key code 36 using control down'
+      ? 'key code 36 using command down'
       : 'key code 36';
-    const script = [
+    const scriptLines = [];
+    if (activateApp) {
+      scriptLines.push('tell application "Antigravity" to activate');
+      scriptLines.push('delay 0.25');
+    }
+    scriptLines.push(
       'tell application "System Events"',
       '  keystroke "v" using command down',
-      '  delay 0.14',
+      '  delay 0.25',
       '  key code 36',
-      '  delay 0.14',
+      '  delay 0.22',
       `  ${submitLine}`,
-      '  delay 0.13',
+      '  delay 0.15',
       'end tell',
-    ].join('\n');
+    );
+    const script = scriptLines.join('\n');
 
     const osaRes = await execFn('osascript', ['-e', script], { timeout: 10000 });
     if (!osaRes.ok) {
@@ -1203,7 +1211,7 @@ export async function runMacOsCompact(mode, toastMeta = null, options = {}) {
           ok: false,
           copiedOnly: true,
           reason: 'MACOS_ACCESSIBILITY_REQUIRED',
-          message: '已复制 /compact 到剪贴板。macOS 辅助功能权限未开启，请在「系统设置 → 隐私与安全性 → 辅助功能」授权 Antigravity/Terminal，或切换为 notify / hook_guard / hook_block 模式。',
+          message: '已复制 /compact 到剪贴板。macOS 辅助功能权限未开启，请在「系统设置 → 隐私与安全性 → 辅助功能」授权 Antigravity/Terminal，或切换为 hook_block（硬拦截暂停）模式。',
         };
       }
       if (!keepClipboard && prevClip !== null) {
@@ -1262,7 +1270,7 @@ export async function runMacOsCompact(mode, toastMeta = null, options = {}) {
       };
     }
     if (btn === 'Compact') {
-      const sendRes = await sendKeystrokes();
+      const sendRes = await sendKeystrokes({ activateApp: true });
       if (sendRes.ok) {
         return {
           ...sendRes,
@@ -1273,6 +1281,41 @@ export async function runMacOsCompact(mode, toastMeta = null, options = {}) {
       return sendRes;
     }
     return { ok: false, reason: 'TOAST_DISMISSED', message: '用户点击暂不，本轮已延后' };
+  }
+
+  if (requireForeground) {
+    const fgRes = await execFn(
+      'osascript',
+      ['-e', 'tell application "System Events" to get name of first application process whose frontmost is true'],
+      { timeout: 3000 }
+    );
+    const frontApp = fgRes.ok ? String(fgRes.stdout || '').trim() : '';
+    if (!/antigravity/i.test(frontApp)) {
+      return {
+        ok: false,
+        reason: 'NOT_FOREGROUND',
+        message: 'Antigravity 当前不在前台，已跳过自动发送 /compact',
+      };
+    }
+  }
+
+  if (minInputIdleMs > 0) {
+    try {
+      const hidRes = await execFn('ioreg', ['-c', 'IOHIDSystem'], { timeout: 2500 });
+      if (hidRes.ok && hidRes.stdout) {
+        const m = String(hidRes.stdout).match(/"HIDIdleTime"\s*=\s*(\d+)/);
+        if (m) {
+          const idleMs = Number(m[1]) / 1e6;
+          if (Number.isFinite(idleMs) && idleMs < minInputIdleMs) {
+            return {
+              ok: false,
+              reason: 'USER_ACTIVE',
+              message: '检测到键鼠正在操作，已跳过本次自动发送 /compact',
+            };
+          }
+        }
+      }
+    } catch {}
   }
 
   return sendKeystrokes();
