@@ -134,11 +134,9 @@ Open the **Settings** drawer in the top-right corner of the dashboard to choose 
 
 | Mode | Behavior | Platform |
 | :--- | :--- | :--- |
-| **Desktop Toast Confirmation** (`toast_confirm`) | Shows a lightweight confirmation prompt (bottom-right toast on Windows, native dialog on macOS). Click **Compact** to send `/compact` immediately, or **+20K** to defer. | Windows / macOS |
-| **Unattended Auto-Compact** (`ui_send`) | Waits until the session is idle, sends `/compact` to the Antigravity window, and restores your clipboard afterward. | Windows / macOS |
-| **Hook Soft Guard** (`hook_guard`) | Displays a 0-token inline notice via `PreInvocation` hook and nudges the agent to wrap up before hitting lossy compaction. | Windows / macOS / Linux |
-| **Hook Hard Gate** (`hook_block`) | Pauses the next model invocation once the threshold is exceeded until you run `/compact`. | Windows / macOS / Linux |
-| **Notify Only** (`notify`) | Copies `/compact` to your clipboard and alerts you without touching any window. | Windows / macOS / Linux |
+| **Auto Silent Compact** (`ui_send`) | Enables internal `PreInvocation` Hook guard and silently sends `/compact` when Antigravity is in the foreground and input is idle, restoring your clipboard afterward. | Windows / macOS |
+| **Toast Confirm** (`toast_confirm`) | Shows a lightweight confirmation prompt (bottom-right toast on Windows, native dialog on macOS). Click **Compact** to send `/compact` immediately, or **+20K** to defer. | Windows / macOS |
+| **Hard Block** (`hook_block`) | 100% window-free: pauses the next model invocation once the threshold is exceeded until you run `/compact`. | Windows / macOS / Linux |
 
 ---
 

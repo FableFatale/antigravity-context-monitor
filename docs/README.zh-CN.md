@@ -82,11 +82,9 @@ npm install
 
 | 策略模式 | 行为说明 | 支持平台 |
 | :--- | :--- | :--- |
-| **桌面弹窗确认**（`toast_confirm`） | 弹出轻量确认提醒（Windows 右下角不抢焦点弹窗 / macOS 原生对话框）。点击「确定压缩」立即执行 `/compact`，也可点 `+20K` 延后本次阈值。 | Windows / macOS |
-| **空闲全自动压缩**（`ui_send`） | 等待当前会话空闲指定秒数后，自动向 Antigravity 窗口发送 `/compact` 并在发送后还原剪贴板。 | Windows / macOS |
-| **Hook 温和护航**（`hook_guard`） | 通过 `PreInvocation` Hook 注入 0-token 聊天内联提示，引导模型先收尾当前步骤，避开高代价大范围检索。 | Windows / macOS / Linux |
-| **Hook 严格拦截**（`hook_block`） | 超出阈值后暂停下一轮模型调用，直到你主动执行 `/compact` 后恢复放行。 | Windows / macOS / Linux |
-| **仅提醒并复制命令**（`notify`） | 自动复制 `/compact` 到剪贴板并给出提示，不触碰任何窗口。 | Windows / macOS / Linux |
+| **全自动静默压缩**（`ui_send`） | 启用内部 `PreInvocation` Hook 收尾护航，仅在 Antigravity 处于前台且键鼠空闲时静默发送 `/compact`，并在发送后还原剪贴板。 | Windows / macOS |
+| **弹窗确认压缩**（`toast_confirm`） | 弹出轻量确认提醒（Windows 右下角不抢焦点弹窗 / macOS 原生对话框）。点击「确定压缩」立即执行 `/compact`，也可点 `+20K` 延后本次阈值。 | Windows / macOS |
+| **硬拦截暂停**（`hook_block`） | 100% 不碰窗口：超出阈值后暂停下一轮模型调用，直到你主动执行 `/compact` 后恢复放行。 | Windows / macOS / Linux |
 
 ---
 

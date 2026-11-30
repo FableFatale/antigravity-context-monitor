@@ -702,7 +702,7 @@ const DEFAULT_AUTO_COMPACT = {
   effectiveThresholdReason: 'Auto-calculated by model & recent history',
   idleSeconds: 8,
   cooldownSeconds: 120,
-  mode: 'ui_send', // 'ui_send' | 'toast_confirm' | 'hook_guard' | 'hook_block' | 'notify'
+  mode: 'ui_send', // 'ui_send' | 'toast_confirm' | 'hook_block'
   sendKey: 'enter', // 'enter' | 'ctrl_enter'
   subagentOffload: true,
   postCompactLedger: true,
@@ -773,15 +773,21 @@ const BACKEND_I18N = {
   },
 };
 
+const VALID_MODES = new Set(['ui_send', 'toast_confirm', 'hook_block']);
+const VALID_SEND_KEYS = new Set(['enter', 'ctrl_enter']);
+const VALID_THRESHOLD_MODES = new Set(['auto', 'manual_next', 'manual_fixed']);
+
 function loadAutoCompactConfig() {
   try {
     if (existsSync(AUTO_COMPACT_PATH)) {
       const parsed = JSON.parse(readFileSync(AUTO_COMPACT_PATH, 'utf-8'));
-      return {
+      const merged = {
         ...DEFAULT_AUTO_COMPACT,
         ...parsed,
         history: Array.isArray(parsed.history) ? parsed.history.slice(0, 20) : [],
       };
+      if (!VALID_MODES.has(merged.mode)) merged.mode = 'ui_send';
+      return merged;
     }
   } catch {}
   return { ...DEFAULT_AUTO_COMPACT };
@@ -794,9 +800,6 @@ function saveAutoCompactConfig(cfg) {
   } catch {}
 }
 
-const VALID_MODES = new Set(['toast_confirm', 'ui_send', 'hook_guard', 'hook_block', 'notify']);
-const VALID_SEND_KEYS = new Set(['enter', 'ctrl_enter']);
-const VALID_THRESHOLD_MODES = new Set(['auto', 'manual_next', 'manual_fixed']);
 let autoCompactConfig = loadAutoCompactConfig();
 let autoCompactConfigMtime = 0;
 let autoCompactRunning = false;
@@ -1078,7 +1081,7 @@ function runPowerShellCompact(mode, toastMeta = null, options = {}) {
         ...sendKeysLines,
         '@{ ok = $true; reason = "TOAST_CONFIRMED_SENT"; message = ("已点击 Toast 确认，向窗口 [" + $proc.MainWindowTitle + "] 发送 /compact") } | ConvertTo-Json -Compress',
       ].join('\r\n');
-    } else if (mode === 'ui_send') {
+    } else {
       psScript = [
         '[Console]::OutputEncoding = [System.Text.Encoding]::UTF8',
         'Add-Type -AssemblyName System.Windows.Forms',
@@ -1103,14 +1106,6 @@ function runPowerShellCompact(mode, toastMeta = null, options = {}) {
         '"@',
         ...sendKeysLines,
         '@{ ok = $true; reason = "SENT_KEYS"; message = ("已在前台空闲时静默向窗口 [" + $proc.MainWindowTitle + "] 发送 /compact") } | ConvertTo-Json -Compress',
-      ].join('\r\n');
-    } else {
-      psScript = [
-        '[Console]::OutputEncoding = [System.Text.Encoding]::UTF8',
-        'Add-Type -AssemblyName System.Windows.Forms',
-        '[System.Windows.Forms.Clipboard]::SetText("/compact")',
-        '[console]::beep(880, 160)',
-        '@{ ok = $true; reason = "COPIED_AND_BEEPED"; message = "已复制 /compact 到剪贴板并发出提示音" } | ConvertTo-Json -Compress',
       ].join('\r\n');
     }
 
@@ -1233,24 +1228,6 @@ export async function runMacOsCompact(mode, toastMeta = null, options = {}) {
     };
   };
 
-  if (mode === 'notify') {
-    await execInFn('pbcopy', [], '/compact', { timeout: 2000 });
-    const tDict = BACKEND_I18N[resolveLang(autoCompactConfig)] || BACKEND_I18N.en;
-    const title = escapeAppleScriptString(toastMeta?.title || tDict.toastTitle || 'Context & Cache Monitor');
-    const body = escapeAppleScriptString(
-      toastMeta?.line1
-        ? `${toastMeta.line1} — /compact copied to clipboard`
-        : '已复制 /compact 到剪贴板，请在聊天框按 Cmd+V 发送'
-    );
-    await execFn('osascript', ['-e', `display notification "${body}" with title "${title}"`], { timeout: 5000 });
-    return {
-      ok: true,
-      action: 'notify',
-      reason: 'COPIED_AND_NOTIFIED',
-      message: '已复制 /compact 到剪贴板并发送 macOS 系统通知',
-    };
-  }
-
   if (mode === 'toast_confirm') {
     const tDict = BACKEND_I18N[resolveLang(autoCompactConfig)] || BACKEND_I18N.en;
     const line1 = toastMeta?.line1 || tDict.toastTitle || 'Context threshold reached';
@@ -1326,26 +1303,14 @@ export async function runLinuxCompact(mode, toastMeta = null, options = {}) {
     : (copied ? 'Copied /compact to clipboard. Paste in chat to compact.' : 'Context threshold reached. Run /compact in chat.');
   await execFn('notify-send', [title, body], { timeout: 3000 });
 
-  if (mode === 'notify') {
-    return {
-      ok: copied,
-      action: 'notify',
-      copiedOnly: copied,
-      reason: copied ? 'COPIED_AND_NOTIFIED' : 'LINUX_CLIPBOARD_UNAVAILABLE',
-      message: copied
-        ? '已复制 /compact 到剪贴板并发送桌面通知'
-        : '未检测到 wl-copy / xclip / xsel，请手动输入 /compact 或切换为 hook_guard / hook_block 模式',
-    };
-  }
-
   return {
     ok: false,
     action: 'notify',
     copiedOnly: copied,
     reason: 'LINUX_FALLBACK_NOTIFY',
     message: copied
-      ? '已复制 /compact 到剪贴板。Linux 端不自动注入按键，请在聊天框粘贴执行，或推荐使用 hook_guard / hook_block / notify 模式。'
-      : 'Linux 端暂不支持自动按键发送（且未检测到 wl-copy/xclip/xsel），请手动输入 /compact，或推荐使用 hook_guard / hook_block / notify 模式。',
+      ? '已复制 /compact 到剪贴板。Linux 端不自动注入按键，请在聊天框粘贴执行，或推荐使用 hook_block 模式。'
+      : 'Linux 端暂不支持自动按键发送（且未检测到 wl-copy/xclip/xsel），请手动输入 /compact，或推荐使用 hook_block 模式。',
   };
 }
 
@@ -1676,12 +1641,12 @@ async function evaluateAutoCompact(forceTest = false) {
   const thresholdTokens = eff.effectiveTokens;
   const idleMs = Math.max(2, Number(autoCompactConfig.idleSeconds) || 8) * 1000;
   const cooldownMs = Math.max(15, Number(autoCompactConfig.cooldownSeconds) || 120) * 1000;
-  const mode = VALID_MODES.has(autoCompactConfig.mode) ? autoCompactConfig.mode : 'toast_confirm';
+  const mode = VALID_MODES.has(autoCompactConfig.mode) ? autoCompactConfig.mode : 'ui_send';
   let triggerReason = 'threshold';
 
   if (!forceTest) {
     if (!autoCompactConfig.enabled) return { skipped: true, reason: 'DISABLED' };
-    if (mode === 'hook_guard' || mode === 'hook_block') return { skipped: true, reason: 'HANDLED_BY_HOOK' };
+    if (mode === 'hook_block') return { skipped: true, reason: 'HANDLED_BY_HOOK' };
     if (!target) return { skipped: true, reason: 'NO_ACTIVE_SESSION' };
     if (target.lastEventType === 'CHECKPOINT') return { skipped: true, reason: 'ALREADY_COMPACTED' };
     if (
@@ -1759,13 +1724,11 @@ async function evaluateAutoCompact(forceTest = false) {
     const targetTokens = target ? extractTitleTokens(target.convTitle) : [];
     const otherTokens = [...new Set(recentOthers.flatMap((c) => extractTitleTokens(c.title)))].filter((t) => !targetTokens.includes(t));
 
-    const res = (mode === 'hook_guard' || mode === 'hook_block')
+    const res = mode === 'hook_block'
       ? {
           ok: true,
           reason: 'HOOK_ACTIVE',
-          message: mode === 'hook_block'
-            ? `Hook 硬拦截已就绪：下次对话前若上下文占用 >= ${eff.effectiveK}K 将自动暂停等待 /compact`
-            : `Hook 护航已就绪：下次对话前若上下文占用 >= ${eff.effectiveK}K 将注入收尾提醒与内联横幅`,
+          message: `Hook 硬拦截已就绪：下次对话前若上下文占用 >= ${eff.effectiveK}K 将自动暂停等待 /compact`,
         }
       : await runPlatformCompact(mode, toastMeta, {
           requireForeground: !forceTest && mode === 'ui_send',
@@ -1849,7 +1812,7 @@ function getAutoCompactStatus() {
     snoozeLeftSec,
     activeTarget: target,
     needsManualAlert: overThreshold,
-    showToastPrompt: Boolean(overThreshold && !target?.agentBusy && snoozeLeftSec === 0 && (autoCompactConfig.mode === 'toast_confirm' || autoCompactConfig.mode === 'notify')),
+    showToastPrompt: Boolean(overThreshold && !target?.agentBusy && snoozeLeftSec === 0 && autoCompactConfig.mode === 'toast_confirm'),
   };
 }
 
