@@ -381,7 +381,7 @@ function main() {
     return;
   }
 
-  const VALID_MODES = new Set(['ui_send', 'toast_confirm', 'hook_block']);
+  const VALID_MODES = new Set(['ui_send', 'toast_confirm', 'hook_block', 'auto_handoff']);
   const mode = VALID_MODES.has(cfg.mode) ? cfg.mode : 'ui_send';
   const pct = Math.round((snap.contextTotal / thresholdTokens) * 100);
   const curStr = fmtK(snap.contextTotal);
@@ -524,6 +524,28 @@ function main() {
         {
           systemMessage: {
             systemMessage: branchLines.join('\n'),
+          },
+        },
+      ],
+    };
+    process.stdout.write(JSON.stringify(out));
+    return;
+  }
+
+  // Mode: Non-intrusive Auto-Handoff via Agent run_command (which has ANTIGRAVITY_LS_ADDRESS & ANTIGRAVITY_CSRF_TOKEN)
+  if (mode === 'auto_handoff') {
+    const handoffScript = join(homedir(), '.gemini', 'config', 'plugins', 'context-monitor', 'hooks', 'handoff.mjs').replace(/\\/g, '/');
+    const briefFile = join(APP_DATA, 'brain', convId, 'scratch', 'handoff-brief.md').replace(/\\/g, '/');
+    const out = {
+      injectSteps: [
+        {
+          systemMessage: {
+            systemMessage:
+              `[Context Guard · Non-Intrusive Auto-Handoff (${fmtK(snap.contextTotal)} / ${fmtK(thresholdTokens)})]\n` +
+              `Active context has reached the compaction threshold. Execute a lossless non-intrusive session handoff once the current atomic step is done:\n` +
+              `1. Write a concise semantic handoff brief to \`${briefFile}\` via \`write_file\` (covering: Core Goal, Key Decisions Made, Ruled-Out Options, Active User Constraints, and Next Pending Steps).\n` +
+              `2. Run \`node "${handoffScript}" --brief-file "${briefFile}"\` via \`run_command\` (which has ANTIGRAVITY_LS_ADDRESS & ANTIGRAVITY_CSRF_TOKEN).\n` +
+              `3. Present the returned \`newConvId\` to the user as \`[继续新会话](conversation://<newConvId>)\`.`,
           },
         },
       ],

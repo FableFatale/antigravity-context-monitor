@@ -773,7 +773,7 @@ const BACKEND_I18N = {
   },
 };
 
-const VALID_MODES = new Set(['ui_send', 'toast_confirm', 'hook_block']);
+const VALID_MODES = new Set(['ui_send', 'toast_confirm', 'hook_block', 'auto_handoff']);
 const VALID_SEND_KEYS = new Set(['enter', 'ctrl_enter']);
 const VALID_THRESHOLD_MODES = new Set(['auto', 'manual_next', 'manual_fixed']);
 
@@ -1689,7 +1689,7 @@ async function evaluateAutoCompact(forceTest = false) {
 
   if (!forceTest) {
     if (!autoCompactConfig.enabled) return { skipped: true, reason: 'DISABLED' };
-    if (mode === 'hook_block') return { skipped: true, reason: 'HANDLED_BY_HOOK' };
+    if (mode === 'hook_block' || mode === 'auto_handoff') return { skipped: true, reason: 'HANDLED_BY_HOOK' };
     if (!target) return { skipped: true, reason: 'NO_ACTIVE_SESSION' };
     if (target.lastEventType === 'CHECKPOINT') return { skipped: true, reason: 'ALREADY_COMPACTED' };
     if (
