@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 
@@ -154,6 +154,8 @@ function parseTranscript(convId) {
   const recentCommands = [];
   const recentErrors = [];
   const webSearches = new Set();
+  const confirmedDecisions = [];
+  let pendingAskQuestions = null;
 
   for (const line of lines) {
     let o;
@@ -161,6 +163,28 @@ function parseTranscript(convId) {
       o = JSON.parse(line);
     } catch {
       continue;
+    }
+
+    if (o.type === 'GENERIC' && typeof o.content === 'string') {
+      if (pendingAskQuestions && /\bA1:\s*/.test(o.content)) {
+        const answers = o.content
+          .split(/\r?\n/)
+          .filter((l) => /^A\d+:\s*/.test(l.trim()))
+          .map((l) => l.trim());
+        if (answers.length > 0) {
+          const qSummary = pendingAskQuestions.slice(0, 100);
+          const aSummary = answers.join(' | ').slice(0, 160);
+          confirmedDecisions.push(`Q: ${qSummary} => ${aSummary}`);
+        }
+        pendingAskQuestions = null;
+      } else {
+        const exitMatch = o.content.match(/Command exited with code (\d+)/);
+        if (exitMatch && Number(exitMatch[1]) !== 0) {
+          const outPart = o.content.split(/Command output:\s*/i)[1] || o.content;
+          const cleanErr = outPart.replace(/\s+/g, ' ').trim().slice(0, 180);
+          if (cleanErr) recentErrors.push(`[exit ${exitMatch[1]}] ${cleanErr}`);
+        }
+      }
     }
 
     if (o.type === 'USER_INPUT') {
@@ -223,6 +247,14 @@ function parseTranscript(convId) {
         } else if (name === 'search_web' && args.query) {
           const q = unquoteArg(args.query).replace(/\s+/g, ' ').trim().slice(0, 120);
           if (q) webSearches.add(q);
+        } else if (name === 'ask_question' && args.questions) {
+          try {
+            const rawQ = unquoteArg(args.questions);
+            const parsedQ = typeof rawQ === 'string' ? JSON.parse(rawQ) : rawQ;
+            if (Array.isArray(parsedQ) && parsedQ.length > 0) {
+              pendingAskQuestions = parsedQ.map((item) => item.question || '').filter(Boolean).join(' ; ');
+            }
+          } catch {}
         } else if (name === 'update_steps' && args.steps) {
           const rawSteps = unquoteArg(args.steps);
           try {
@@ -254,14 +286,16 @@ function parseTranscript(convId) {
     editedFiles: [...editedFiles.entries()].slice(-12).map(([p, op]) => `${p} (${op})`),
     readFiles: [...readFiles.entries()].slice(-10).map(([p, r]) => `${p} [${r}]`),
     recentCommands: recentCommands.slice(-8),
-    recentErrors: recentErrors.slice(-3),
+    recentErrors: recentErrors.slice(-4),
     webSearches: [...webSearches].slice(-5),
+    confirmedDecisions: confirmedDecisions.slice(-4),
   };
 }
 
 async function main() {
   const args = process.argv.slice(2);
   const dryRun = args.includes('--dry-run');
+  const printPrompt = args.includes('--print-prompt');
   const archiveOld = args.includes('--archive-old');
   const noteIdx = args.indexOf('--note');
   const extraNote = noteIdx >= 0 && args[noteIdx + 1] ? args[noteIdx + 1] : '';
@@ -327,6 +361,12 @@ async function main() {
   }
   if (summary.lastAssistantConclusion) {
     promptLines.push(`- Last assistant conclusion: ${summary.lastAssistantConclusion}`);
+  }
+  if (summary.confirmedDecisions.length > 0) {
+    promptLines.push(
+      `- Confirmed user decisions (${summary.confirmedDecisions.length}):`,
+      ...summary.confirmedDecisions.map((d) => `  - ${d}`)
+    );
   }
   if (semanticBrief) {
     promptLines.push('', '## Semantic Handoff Brief (Decisions, Constraints & Next Steps)', semanticBrief);
@@ -399,10 +439,14 @@ async function main() {
       gitRepos: gitSnapshots.map((g) => ({ root: g.root, branch: g.branch, dirtyCount: g.statusLines.length })),
       brainArtifactsCount: brainArtifacts.length,
       webSearchesCount: summary.webSearches.length,
+      confirmedDecisionsCount: summary.confirmedDecisions.length,
       recentErrorsCount: summary.recentErrors.length,
       sourceTranscriptPath: summary.logPath,
       promptChars: createBody.prompt[0].text.length,
     }, null, 2));
+    if (printPrompt) {
+      console.log('\n--- PROMPT PREVIEW ---\n' + createBody.prompt[0].text);
+    }
     return;
   }
 
@@ -412,7 +456,7 @@ async function main() {
     throw new Error(`CreateConversation did not return conversation.id: ${JSON.stringify(created)}`);
   }
 
-  // UpdateConversation returns top-level Conversation object
+  // UpdateConversation returns top-level Conversation object (only after newConvId is confirmed)
   const oldAnnotations = {
     title: oldTitle.startsWith('[已接力]') ? oldTitle : `[已接力] ${cleanTitle}`,
     tags: ['handoff-done'],
@@ -424,12 +468,29 @@ async function main() {
     annotations: oldAnnotations,
   });
 
+  // Record completion marker so context-guard will not trigger duplicate handoffs for this conversation
+  try {
+    const scratchDir = join(APP_DATA, 'brain', convId, 'scratch');
+    mkdirSync(scratchDir, { recursive: true });
+    writeFileSync(
+      join(scratchDir, '.handoff-done.json'),
+      JSON.stringify({
+        sourceConvId: convId,
+        newConvId,
+        archived: Boolean(archiveOld),
+        completedAt: new Date().toISOString(),
+      }, null, 2),
+      'utf-8'
+    );
+  } catch {}
+
   console.log(JSON.stringify({
     ok: true,
     sourceConvId: convId,
     newConvId,
     model: targetModel,
     projectId: projectId || 'outside-of-project',
+    archivedOld: Boolean(archiveOld),
     oldAnnotations: updatedOld.annotations || {},
   }, null, 2));
 }

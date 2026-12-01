@@ -1019,7 +1019,7 @@
     <div class="topbar-left">
       <span class="live-dot" id="liveDot"></span>
       <span class="brand-title">Context &amp; Cache</span>
-      <button type="button" class="status-badge ver-pill" id="pluginVerTopBtn" data-i18n-title="pluginVerTopTip" title="Click to check for updates (zero background requests)">v1.8.16</button>
+      <button type="button" class="status-badge ver-pill" id="pluginVerTopBtn" data-i18n-title="pluginVerTopTip" title="Click to check for updates (zero background requests)">v1.8.17</button>
       <span class="status-badge" id="lastActiveBadge" data-i18n="loading">加载中…</span>
       <button type="button" class="status-badge rtk-pill" id="rtkTopBadge" style="display:none" title="RTK Output Condenser"></button>
       <button type="button" class="btn btn-primary btn-xs" id="rtkTopInstallBtn" style="display:none;height:22px;padding:0 9px;border-radius:999px;font-size:11px" data-i18n="rtkInstallBtn">安装 RTK</button>
@@ -1402,6 +1402,13 @@
         </div>
         <div style="font-size:11px;color:var(--subtle);line-height:1.4" data-i18n="sendKeyHint">若在 Antigravity 中将发送键改为 Ctrl+Enter，请同步切换此处以免 /compact 只换行不发送</div>
       </div>
+      <div id="acHandoffOptRow" style="display:none;flex-direction:column;gap:6px;margin-top:4px;padding-top:8px;border-top:1px dashed var(--border)">
+        <label class="p-check">
+          <input type="checkbox" id="acHandoffArchiveOld" checked />
+          <span class="p-check-box"></span>
+          <span data-i18n="handoffArchiveLbl">接力成功后自动归档旧会话（仅在新会话创建成功后执行软归档）</span>
+        </label>
+      </div>
       <div style="display:flex;flex-direction:column;gap:6px;margin-top:4px;padding-top:8px;border-top:1px dashed var(--border)">
         <label class="p-check">
           <input type="checkbox" id="acSubagentOffload" checked />
@@ -1611,6 +1618,7 @@ const I18N = {
     sendKeyHint: 'If you switched Antigravity to Ctrl+Enter send, match it here so /compact submits instead of inserting a newline.',
     offloadLbl: 'Soft-warning Subagent Offloading (≥70% guides invoke_subagent to protect cache)',
     ledgerLbl: 'Post-Compaction Memory Ledger (auto-restores modified/read file manifest)',
+    handoffArchiveLbl: 'Auto-archive old session after handoff (soft-archives only after new session succeeds)',
     timingTitle: 'Idle Wait & Cooldown',
     idleWaitLbl: 'Idle Wait (sec)',
     cooldownLbl: 'Cooldown (sec)',
@@ -1864,6 +1872,7 @@ const I18N = {
     sendKeyHint: '若在 Antigravity 中将发送键改为 Ctrl+Enter，请同步切换此处以免 /compact 只换行不发送',
     offloadLbl: '软预警子代理分流（≥70% 阈值引导 invoke_subagent 保护缓存）',
     ledgerLbl: '压缩后防失忆账本注入（自动恢复修改/读取文件清单与进度）',
+    handoffArchiveLbl: '接力成功后自动归档旧会话（仅在新会话创建成功后执行软归档）',
     timingTitle: '空闲等待与冷却时间',
     idleWaitLbl: '空闲等待 (秒)',
     cooldownLbl: '最小冷却 (秒)',
@@ -2117,6 +2126,7 @@ const I18N = {
     sendKeyHint: 'Antigravity 側で Ctrl+Enter 送信に変更した場合はこちらも同期してください（未同期だと /compact が改行のみで送信されません）。',
     offloadLbl: 'ソフト警告サブエージェント分流（≥70% で invoke_subagent へ誘導しキャッシュ保護）',
     ledgerLbl: '圧縮後メモリ台帳の自動注入（変更/参照ファイル一覧と進捗を無損失復元）',
+    handoffArchiveLbl: '引き継ぎ成功後に旧セッションを自動アーカイブ（新セッション作成後のみ実行）',
     timingTitle: 'アイドル待機とクールダウン',
     idleWaitLbl: 'アイドル待機 (秒)',
     cooldownLbl: '最小クールダウン (秒)',
@@ -2370,6 +2380,7 @@ const I18N = {
     sendKeyHint: 'Si Antigravity utilise Ctrl+Entrée, sélectionnez cette option afin que /compact soit envoyé au lieu d’insérer un saut de ligne.',
     offloadLbl: 'Délégation sous-agent en pré-alerte (≥70% guide invoke_subagent pour protéger le cache)',
     ledgerLbl: 'Registre mémoire post-compaction (restaure la liste des fichiers modifiés/lus)',
+    handoffArchiveLbl: "Archiver automatiquement l'ancienne session après relais réussi",
     timingTitle: 'Inactivité & Délai de recharge',
     idleWaitLbl: 'Inactivité (sec)',
     cooldownLbl: 'Recharge (sec)',
@@ -2623,6 +2634,7 @@ const I18N = {
     sendKeyHint: 'Falls Antigravity auf Strg+Enter eingestellt ist, hier anpassen, damit /compact gesendet statt umgebrochen wird.',
     offloadLbl: 'Vorwarnung Subagent-Auslagerung (≥70% nutzt invoke_subagent zum Cache-Schutz)',
     ledgerLbl: 'Post-Komprimierungs-Ledger (stellt geänderte/gelesene Dateiliste wieder her)',
+    handoffArchiveLbl: 'Alte Sitzung nach erfolgreichem Handoff automatisch archivieren',
     timingTitle: 'Leerlauf & Abklingzeit',
     idleWaitLbl: 'Leerlauf (Sek.)',
     cooldownLbl: 'Abklingzeit (Sek.)',
@@ -3346,11 +3358,16 @@ function renderAutoCompact(d) {
     if (sendKeyRow) {
       sendKeyRow.style.display = (initMode === 'ui_send' || initMode === 'toast_confirm') ? 'flex' : 'none';
     }
+    const handoffOptRow = document.getElementById('acHandoffOptRow');
+    if (handoffOptRow) {
+      handoffOptRow.style.display = initMode === 'auto_handoff' ? 'flex' : 'none';
+    }
     document.getElementById('acIdleSec').value = cfg.idleSeconds || 8;
     document.getElementById('acCooldownSec').value = cfg.cooldownSeconds || 120;
     document.getElementById('acLockManual').checked = tMode === 'manual_fixed';
     document.getElementById('acSubagentOffload').checked = cfg.subagentOffload !== false;
     document.getElementById('acPostCompactLedger').checked = cfg.postCompactLedger !== false;
+    document.getElementById('acHandoffArchiveOld').checked = cfg.handoffArchiveOld !== false;
     const savedPref = cfg.lang || 'auto';
     document.getElementById('uiLang').value = savedPref;
     syncCustomSelect('uiLang');
@@ -3837,7 +3854,7 @@ function renderPluginUpdateSection(d) {
   const btn = document.getElementById('pluginVerTopBtn');
   if (!btn) return;
   const info = d?.pluginInfo || {};
-  const curVer = info.version || pluginUpdateState.result?.currentVersion || '1.8.16';
+  const curVer = info.version || pluginUpdateState.result?.currentVersion || '1.8.17';
   const isGitRepo = info.isGitRepo !== undefined ? Boolean(info.isGitRepo) : Boolean(pluginUpdateState.result?.isGitRepo);
   const busy = pluginUpdateState.phase === 'checking' || pluginUpdateState.phase === 'updating';
 
@@ -4451,6 +4468,7 @@ async function saveAutoCompactSettings(overrides = {}, silent = false) {
     sendKey: document.getElementById('acSendKey').value,
     subagentOffload: document.getElementById('acSubagentOffload').checked,
     postCompactLedger: document.getElementById('acPostCompactLedger').checked,
+    handoffArchiveOld: document.getElementById('acHandoffArchiveOld').checked,
     idleGuardEnabled: document.getElementById('acIdleGuardEnabled').checked,
     idleGuardMode: overrides.idleGuardMode ?? (state.data?.autoCompact?.idleGuard?.mode || 'auto'),
     idleGuardMinK: Number(document.getElementById('acIdleMinK').value) || 120,
@@ -4600,8 +4618,11 @@ document.getElementById('acMode').onchange = () => {
   const m = document.getElementById('acMode').value;
   const sendKeyRow = document.getElementById('acSendKeyRow');
   if (sendKeyRow) sendKeyRow.style.display = (m === 'ui_send' || m === 'toast_confirm') ? 'flex' : 'none';
+  const handoffOptRow = document.getElementById('acHandoffOptRow');
+  if (handoffOptRow) handoffOptRow.style.display = m === 'auto_handoff' ? 'flex' : 'none';
   saveAutoCompactSettings({}, true);
 };
+document.getElementById('acHandoffArchiveOld').onchange = () => saveAutoCompactSettings({}, true);
 document.getElementById('acSendKey').onchange = () => saveAutoCompactSettings({}, true);
 document.getElementById('acSaveBtn').onclick = async () => {
   await saveAutoCompactSettings();

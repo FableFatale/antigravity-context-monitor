@@ -706,6 +706,7 @@ const DEFAULT_AUTO_COMPACT = {
   sendKey: 'enter', // 'enter' | 'ctrl_enter'
   subagentOffload: true,
   postCompactLedger: true,
+  handoffArchiveOld: true,
   idleGuardEnabled: false,
   idleGuardMode: 'auto', // 'auto' | 'manual'
   idleGuardMinK: 120,
@@ -2581,6 +2582,7 @@ export function updateAutoCompactConfig(body = {}) {
   if (VALID_SEND_KEYS.has(body.sendKey)) autoCompactConfig.sendKey = body.sendKey;
   if (typeof body.subagentOffload === 'boolean') autoCompactConfig.subagentOffload = body.subagentOffload;
   if (typeof body.postCompactLedger === 'boolean') autoCompactConfig.postCompactLedger = body.postCompactLedger;
+  if (typeof body.handoffArchiveOld === 'boolean') autoCompactConfig.handoffArchiveOld = body.handoffArchiveOld;
   if (typeof body.idleGuardEnabled === 'boolean') autoCompactConfig.idleGuardEnabled = body.idleGuardEnabled;
   if (body.idleGuardMode === 'auto' || body.idleGuardMode === 'manual') {
     autoCompactConfig.idleGuardMode = body.idleGuardMode;

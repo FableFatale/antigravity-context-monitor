@@ -274,6 +274,7 @@ function main() {
     mode: 'ui_send',
     subagentOffload: true,
     postCompactLedger: true,
+    handoffArchiveOld: true,
   });
   if (!cfg.enabled) {
     process.stdout.write('{}');
@@ -534,8 +535,14 @@ function main() {
 
   // Mode: Non-intrusive Auto-Handoff via Agent run_command (which has ANTIGRAVITY_LS_ADDRESS & ANTIGRAVITY_CSRF_TOKEN)
   if (mode === 'auto_handoff') {
+    const doneMarker = join(APP_DATA, 'brain', convId, 'scratch', '.handoff-done.json');
+    if (existsSync(doneMarker)) {
+      process.stdout.write('{}');
+      return;
+    }
     const handoffScript = join(homedir(), '.gemini', 'config', 'plugins', 'context-monitor', 'hooks', 'handoff.mjs').replace(/\\/g, '/');
     const briefFile = join(APP_DATA, 'brain', convId, 'scratch', 'handoff-brief.md').replace(/\\/g, '/');
+    const archiveFlag = cfg.handoffArchiveOld !== false ? ' --archive-old' : '';
     const out = {
       injectSteps: [
         {
@@ -544,7 +551,7 @@ function main() {
               `[Context Guard · Non-Intrusive Auto-Handoff (${fmtK(snap.contextTotal)} / ${fmtK(thresholdTokens)})]\n` +
               `Active context has reached the compaction threshold. Execute a lossless non-intrusive session handoff once the current atomic step is done:\n` +
               `1. Write a concise semantic handoff brief to \`${briefFile}\` via \`write_file\` (covering: Core Goal, Key Decisions Made, Ruled-Out Options, Active User Constraints, and Next Pending Steps).\n` +
-              `2. Run \`node "${handoffScript}" --brief-file "${briefFile}"\` via \`run_command\` (which has ANTIGRAVITY_LS_ADDRESS & ANTIGRAVITY_CSRF_TOKEN).\n` +
+              `2. Run \`node "${handoffScript}" --brief-file "${briefFile}"${archiveFlag}\` via \`run_command\` (which has ANTIGRAVITY_LS_ADDRESS & ANTIGRAVITY_CSRF_TOKEN).\n` +
               `3. Present the returned \`newConvId\` to the user as \`[继续新会话](conversation://<newConvId>)\`.`,
           },
         },
