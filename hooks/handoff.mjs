@@ -4,6 +4,46 @@ import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 
 const APP_DATA = process.env.ANTIGRAVITY_APP_DATA_DIR || join(homedir(), '.gemini', 'antigravity');
+const AUTO_COMPACT_PATH = join(APP_DATA, 'plugin_data', 'context-monitor', 'auto-compact.json');
+
+function recordAutoHandoffHistory({ convId, convTitle, contextTotal, newConvId, archiveOld, ok, reason, message }) {
+  try {
+    if (!existsSync(AUTO_COMPACT_PATH)) return false;
+    const cfg = JSON.parse(readFileSync(AUTO_COMPACT_PATH, 'utf-8'));
+    if (!cfg || typeof cfg !== 'object') return false;
+    const now = Date.now();
+    const effectiveK = cfg.thresholdMode === 'auto'
+      ? (Number(cfg.effectiveThresholdK) || Number(cfg.thresholdK) || 180)
+      : (Number(cfg.thresholdK) || Number(cfg.effectiveThresholdK) || 180);
+    const thresholdTokens = Math.max(50, effectiveK) * 1000;
+    const entry = {
+      ts: now,
+      convId,
+      convTitle,
+      contextTotal: Number(contextTotal) || 0,
+      thresholdTokens,
+      mode: 'auto_handoff',
+      triggerReason: 'threshold',
+      ok: Boolean(ok),
+      reason: reason || (ok ? 'AUTO_HANDOFF' : 'HANDOFF_ERROR'),
+      message,
+      newConvId: newConvId || '',
+      archivedOld: Boolean(archiveOld),
+      isTest: false,
+    };
+    cfg.lastTriggeredAt = now;
+    cfg.lastTriggeredConvId = convId;
+    cfg.lastTriggeredStatus = `${ok ? '成功' : '未触发'}: ${message}`;
+    if (ok && cfg.thresholdMode === 'manual_next') {
+      cfg.thresholdMode = 'auto';
+    }
+    cfg.history = [entry, ...(Array.isArray(cfg.history) ? cfg.history : [])].slice(0, 20);
+    writeFileSync(AUTO_COMPACT_PATH, JSON.stringify(cfg, null, 2), 'utf-8');
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 async function callConversationApi(addr, csrf, method, body) {
   const res = await fetch(`http://${addr}/product.v1.ConversationService/${method}`, {
@@ -484,6 +524,20 @@ async function main() {
     );
   } catch {}
 
+  const handoffMsg = archiveOld
+    ? `已无侵入接力至新会话 ${newConvId.slice(0, 8)}，并已自动归档旧会话`
+    : `已无侵入接力至新会话 ${newConvId.slice(0, 8)}`;
+  const historyRecorded = recordAutoHandoffHistory({
+    convId,
+    convTitle: cleanTitle,
+    contextTotal: summary.lastTokens,
+    newConvId,
+    archiveOld,
+    ok: true,
+    reason: 'AUTO_HANDOFF',
+    message: handoffMsg,
+  });
+
   console.log(JSON.stringify({
     ok: true,
     sourceConvId: convId,
@@ -491,6 +545,7 @@ async function main() {
     model: targetModel,
     projectId: projectId || 'outside-of-project',
     archivedOld: Boolean(archiveOld),
+    historyRecorded,
     oldAnnotations: updatedOld.annotations || {},
   }, null, 2));
 }

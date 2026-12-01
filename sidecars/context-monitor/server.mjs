@@ -2074,8 +2074,10 @@ export async function installRtkCli() {
     const ver = await execFileAsync(existing, ['--version'], { timeout: 2000 });
     if (ver.ok) {
       if (!autoCompactConfig.rtkPath) {
+        syncAutoCompactConfigFromDisk();
         autoCompactConfig.rtkPath = existing;
         saveAutoCompactConfig(autoCompactConfig);
+        try { autoCompactConfigMtime = statSync(AUTO_COMPACT_PATH).mtimeMs; } catch {}
       }
       const initRes = existsSync(RTK_PLUGIN_PATH)
         ? { ok: true, alreadyInitialized: true, initialized: true }
@@ -2177,6 +2179,7 @@ export async function installRtkCli() {
 
     const detected = findKnownRtkBinary();
     if (detected) {
+      syncAutoCompactConfigFromDisk();
       autoCompactConfig.rtkPath = detected;
       saveAutoCompactConfig(autoCompactConfig);
       try { autoCompactConfigMtime = statSync(AUTO_COMPACT_PATH).mtimeMs; } catch {}

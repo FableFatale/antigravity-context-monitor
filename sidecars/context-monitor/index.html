@@ -1019,7 +1019,7 @@
     <div class="topbar-left">
       <span class="live-dot" id="liveDot"></span>
       <span class="brand-title">Context &amp; Cache</span>
-      <button type="button" class="status-badge ver-pill" id="pluginVerTopBtn" data-i18n-title="pluginVerTopTip" title="Click to check for updates (zero background requests)">v1.8.17</button>
+      <button type="button" class="status-badge ver-pill" id="pluginVerTopBtn" data-i18n-title="pluginVerTopTip" title="Click to check for updates (zero background requests)">v1.8.18</button>
       <span class="status-badge" id="lastActiveBadge" data-i18n="loading">加载中…</span>
       <button type="button" class="status-badge rtk-pill" id="rtkTopBadge" style="display:none" title="RTK Output Condenser"></button>
       <button type="button" class="btn btn-primary btn-xs" id="rtkTopInstallBtn" style="display:none;height:22px;padding:0 9px;border-radius:999px;font-size:11px" data-i18n="rtkInstallBtn">安装 RTK</button>
@@ -1685,6 +1685,7 @@ const I18N = {
     tagTest: '[Test]',
     tagConfirm: '[Confirm]',
     tagAuto: '[Auto]',
+    tagHandoff: '[Handoff]',
     tipTotalTok: 'Total Tokens',
     tipCacheRead: 'Cache Read',
     tipNewIn: 'New Input',
@@ -1939,6 +1940,7 @@ const I18N = {
     tagTest: '[测试]',
     tagConfirm: '[确认]',
     tagAuto: '[自动]',
+    tagHandoff: '[接力]',
     tipTotalTok: 'Token 合计',
     tipCacheRead: '缓存读取',
     tipNewIn: '新输入',
@@ -2193,6 +2195,7 @@ const I18N = {
     tagTest: '[テスト]',
     tagConfirm: '[確認]',
     tagAuto: '[自動]',
+    tagHandoff: '[引き継ぎ]',
     tipTotalTok: '合計トークン',
     tipCacheRead: 'キャッシュ読取',
     tipNewIn: '新規入力',
@@ -2447,6 +2450,7 @@ const I18N = {
     tagTest: '[Test]',
     tagConfirm: '[Confirmé]',
     tagAuto: '[Auto]',
+    tagHandoff: '[Relais]',
     tipTotalTok: 'Tokens totaux',
     tipCacheRead: 'Lecture cache',
     tipNewIn: 'Nouvel input',
@@ -2701,6 +2705,7 @@ const I18N = {
     tagTest: '[Test]',
     tagConfirm: '[Bestätigt]',
     tagAuto: '[Auto]',
+    tagHandoff: '[Handoff]',
     tipTotalTok: 'Tokens gesamt',
     tipCacheRead: 'Cache-Lesen',
     tipNewIn: 'Neuer Input',
@@ -3538,7 +3543,7 @@ function renderAutoCompact(d) {
     histBox.style.display = 'flex';
     histBox.innerHTML = `<div class="drawer-sec-head"><span>${escHtml(dict.histTitle)}</span></div>` + hist.map((h) => {
       const dt = new Date(h.ts).toLocaleTimeString([], { hour12: false });
-      const tag = h.isTest ? dict.tagTest : (h.triggerReason === 'idle_ttl' ? dict.tagIdle : (h.mode === 'web_toast_confirm' ? dict.tagConfirm : dict.tagAuto));
+      const tag = h.isTest ? dict.tagTest : (h.mode === 'auto_handoff' ? dict.tagHandoff : (h.triggerReason === 'idle_ttl' ? dict.tagIdle : (h.mode === 'web_toast_confirm' ? dict.tagConfirm : dict.tagAuto)));
       const statusTxt = h.ok ? dict.histOk : dict.histSkip;
       return `<div style="display:flex;flex-direction:column;gap:3px;min-width:0;max-width:100%;padding:7px 9px;border-radius:8px;background:var(--card);border:1px solid var(--border);overflow:hidden">
         <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;min-width:0">
@@ -3854,7 +3859,7 @@ function renderPluginUpdateSection(d) {
   const btn = document.getElementById('pluginVerTopBtn');
   if (!btn) return;
   const info = d?.pluginInfo || {};
-  const curVer = info.version || pluginUpdateState.result?.currentVersion || '1.8.17';
+  const curVer = info.version || pluginUpdateState.result?.currentVersion || '1.8.18';
   const isGitRepo = info.isGitRepo !== undefined ? Boolean(info.isGitRepo) : Boolean(pluginUpdateState.result?.isGitRepo);
   const busy = pluginUpdateState.phase === 'checking' || pluginUpdateState.phase === 'updating';
 
