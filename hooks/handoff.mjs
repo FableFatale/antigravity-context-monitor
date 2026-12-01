@@ -1,6 +1,7 @@
-import { existsSync, readFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 
 const APP_DATA = process.env.ANTIGRAVITY_APP_DATA_DIR || join(homedir(), '.gemini', 'antigravity');
 
@@ -40,6 +41,100 @@ function unquoteArg(val) {
   return s;
 }
 
+function fmtSize(bytes) {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+function runGit(cwd, args) {
+  try {
+    return execFileSync('git', ['-C', cwd, ...args], {
+      encoding: 'utf-8',
+      timeout: 2000,
+      stdio: ['ignore', 'pipe', 'ignore'],
+    }).trim();
+  } catch {
+    return '';
+  }
+}
+
+function collectGitSnapshots(editedPaths) {
+  const homeNorm = resolve(homedir()).toLowerCase();
+  const candidateDirs = [];
+  for (const p of editedPaths) {
+    const d = dirname(p);
+    if (d && existsSync(d)) candidateDirs.push(d);
+  }
+  if (process.cwd() && existsSync(process.cwd()) && resolve(process.cwd()).toLowerCase() !== homeNorm) {
+    candidateDirs.push(process.cwd());
+  }
+
+  const seenRoots = new Set();
+  const snapshots = [];
+
+  for (const dir of candidateDirs) {
+    if (snapshots.length >= 2) break;
+    const root = runGit(dir, ['rev-parse', '--show-toplevel']);
+    if (!root) continue;
+    const normKey = resolve(root).toLowerCase();
+    if (normKey === homeNorm || seenRoots.has(normKey)) continue;
+    seenRoots.add(normKey);
+
+    const branch = runGit(root, ['rev-parse', '--abbrev-ref', 'HEAD']) || 'detached';
+    const rawStatus = runGit(root, ['status', '--short']);
+    const statusLines = rawStatus ? rawStatus.split(/\r?\n/).filter(Boolean).slice(0, 15) : [];
+    const rawLog = runGit(root, ['log', '-n', '3', '--oneline']);
+    const recentCommits = rawLog ? rawLog.split(/\r?\n/).filter(Boolean) : [];
+
+    snapshots.push({
+      root: resolve(root),
+      branch,
+      statusLines,
+      recentCommits,
+    });
+  }
+
+  return snapshots;
+}
+
+function collectBrainArtifacts(convId, briefPath) {
+  const brainDir = join(APP_DATA, 'brain', convId);
+  if (!existsSync(brainDir)) return [];
+
+  const normBrief = briefPath ? resolve(briefPath).toLowerCase() : '';
+  const items = [];
+
+  const scanDir = (dir) => {
+    let entries = [];
+    try {
+      entries = readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const ent of entries) {
+      if (ent.name.startsWith('.')) continue;
+      const fullPath = join(dir, ent.name);
+      if (ent.isDirectory()) {
+        if (ent.name === 'scratch' || ent.name === 'browser_sandbox') {
+          scanDir(fullPath);
+        }
+        continue;
+      }
+      if (normBrief && resolve(fullPath).toLowerCase() === normBrief) continue;
+      try {
+        const st = statSync(fullPath);
+        items.push(`${fullPath} (${fmtSize(st.size)})`);
+      } catch {
+        items.push(fullPath);
+      }
+    }
+  };
+
+  scanDir(brainDir);
+  return items.slice(0, 12);
+}
+
 function parseTranscript(convId) {
   const logPath = join(APP_DATA, 'brain', convId, '.system_generated', 'logs', 'transcript.jsonl');
   if (!existsSync(logPath)) {
@@ -49,12 +144,16 @@ function parseTranscript(convId) {
   let lastModel = '';
   let lastTokens = 0;
   let userTurns = 0;
-  let lastUserRequest = '';
   let lastFocus = '';
   let lastSteps = null;
+  let lastAssistantConclusion = '';
+  const handoffChain = [];
+  const recentUserTurns = [];
   const editedFiles = new Map();
   const readFiles = new Map();
   const recentCommands = [];
+  const recentErrors = [];
+  const webSearches = new Set();
 
   for (const line of lines) {
     let o;
@@ -63,17 +162,46 @@ function parseTranscript(convId) {
     } catch {
       continue;
     }
+
     if (o.type === 'USER_INPUT') {
       userTurns++;
       const m = String(o.content || '').match(/<USER_REQUEST>\s*([\s\S]*?)\s*<\/USER_REQUEST>/);
-      if (m && m[1]) lastUserRequest = m[1].trim().slice(0, 300);
+      if (m && m[1]) {
+        const reqText = m[1].trim();
+        if (reqText.startsWith('[Auto-Handoff Summary from conversation ')) {
+          const chainMatch = reqText.match(/^- Handoff chain:\s*(.+)$/m);
+          if (chainMatch && chainMatch[1]) {
+            for (const id of chainMatch[1].split('->').map((s) => s.trim()).filter(Boolean)) {
+              if (!handoffChain.includes(id)) handoffChain.push(id);
+            }
+          } else {
+            const prevMatch = reqText.match(/^\[Auto-Handoff Summary from conversation ([^\]]+)\]/);
+            if (prevMatch && prevMatch[1] && !handoffChain.includes(prevMatch[1].trim())) {
+              handoffChain.push(prevMatch[1].trim());
+            }
+          }
+        } else {
+          const compactReq = reqText.replace(/\s+/g, ' ').slice(0, 200);
+          if (compactReq) recentUserTurns.push(compactReq);
+        }
+      }
     }
+
     if (o.type === 'PLANNER_RESPONSE') {
       if (o.model) lastModel = o.model;
       if (typeof o.input_tokens === 'number' || typeof o.cache_read_tokens === 'number') {
         lastTokens = (o.input_tokens || 0) + (o.cache_read_tokens || 0);
       }
+      if (typeof o.content === 'string' && o.content.trim()) {
+        lastAssistantConclusion = o.content.trim().replace(/\r?\n{2,}/g, '\n').slice(0, 480);
+      }
     }
+
+    if (o.type === 'ERROR_MESSAGE' && o.error) {
+      const errText = String(o.error).replace(/\s+/g, ' ').trim().slice(0, 180);
+      if (errText) recentErrors.push(errText);
+    }
+
     if (Array.isArray(o.tool_calls)) {
       for (const tc of o.tool_calls) {
         const name = tc.name || '';
@@ -92,6 +220,9 @@ function parseTranscript(convId) {
         } else if (name === 'run_command') {
           const sum = unquoteArg(args.toolSummary) || unquoteArg(args.CommandLine).split(/\r?\n/)[0].slice(0, 72);
           if (sum) recentCommands.push(sum);
+        } else if (name === 'search_web' && args.query) {
+          const q = unquoteArg(args.query).replace(/\s+/g, ' ').trim().slice(0, 120);
+          if (q) webSearches.add(q);
         } else if (name === 'update_steps' && args.steps) {
           const rawSteps = unquoteArg(args.steps);
           try {
@@ -106,17 +237,25 @@ function parseTranscript(convId) {
     }
   }
 
+  if (!handoffChain.includes(convId)) handoffChain.push(convId);
+
+  const rawEditedPaths = [...editedFiles.keys()];
   return {
     logPath,
     lastModel,
     lastTokens,
     userTurns,
-    lastUserRequest,
+    handoffChain,
+    recentUserTurns: recentUserTurns.slice(-4),
+    lastAssistantConclusion,
     lastFocus,
     lastSteps,
+    rawEditedPaths,
     editedFiles: [...editedFiles.entries()].slice(-12).map(([p, op]) => `${p} (${op})`),
     readFiles: [...readFiles.entries()].slice(-10).map(([p, r]) => `${p} [${r}]`),
     recentCommands: recentCommands.slice(-8),
+    recentErrors: recentErrors.slice(-3),
+    webSearches: [...webSearches].slice(-5),
   };
 }
 
@@ -128,6 +267,8 @@ async function main() {
   const extraNote = noteIdx >= 0 && args[noteIdx + 1] ? args[noteIdx + 1] : '';
   const briefIdx = args.indexOf('--brief-file');
   const briefPath = briefIdx >= 0 && args[briefIdx + 1] ? args[briefIdx + 1] : '';
+  const convIdx = args.indexOf('--conv-id');
+  const overrideConvId = convIdx >= 0 && args[convIdx + 1] ? args[convIdx + 1] : '';
 
   let semanticBrief = '';
   if (briefPath) {
@@ -139,7 +280,7 @@ async function main() {
 
   const addr = process.env.ANTIGRAVITY_LS_ADDRESS;
   const csrf = process.env.ANTIGRAVITY_CSRF_TOKEN;
-  const convId = process.env.ANTIGRAVITY_CONVERSATION_ID;
+  const convId = overrideConvId || process.env.ANTIGRAVITY_CONVERSATION_ID;
   const envProjectId = process.env.ANTIGRAVITY_PROJECT_ID || '';
 
   if (!addr || !csrf || !convId) {
@@ -155,6 +296,9 @@ async function main() {
   const projectId = rawProjectId && rawProjectId !== 'outside-of-project' ? rawProjectId : '';
 
   const summary = parseTranscript(convId);
+  const gitSnapshots = collectGitSnapshots(summary.rawEditedPaths);
+  const brainArtifacts = collectBrainArtifacts(convId, briefPath);
+
   const targetModel = summary.lastModel || 'flash';
   const cleanTitle = oldTitle.replace(/^(\[(接力|已接力)\]\s*)+/, '').trim();
   const newTitle = `[接力] ${cleanTitle}`;
@@ -165,6 +309,9 @@ async function main() {
     `- Source model: ${targetModel}`,
     `- Full source transcript (for on-demand lookup via read_file if any detail is missing): ${summary.logPath}`,
   ];
+  if (summary.handoffChain.length > 1) {
+    promptLines.push(`- Handoff chain: ${summary.handoffChain.join(' -> ')}`);
+  }
   if (summary.lastFocus) promptLines.push(`- Last active focus: ${summary.lastFocus}`);
   if (summary.lastSteps && summary.lastSteps.length > 0) {
     const stepsText = summary.lastSteps
@@ -172,11 +319,38 @@ async function main() {
       .join(' | ');
     promptLines.push(`- Task checklist: ${stepsText}`);
   }
-  if (summary.lastUserRequest) promptLines.push(`- Last user request: ${summary.lastUserRequest}`);
+  if (summary.recentUserTurns.length > 0) {
+    promptLines.push(
+      `- Recent user turns (last ${summary.recentUserTurns.length}):`,
+      ...summary.recentUserTurns.map((t, i) => `  ${i + 1}. ${t}`)
+    );
+  }
+  if (summary.lastAssistantConclusion) {
+    promptLines.push(`- Last assistant conclusion: ${summary.lastAssistantConclusion}`);
+  }
   if (semanticBrief) {
     promptLines.push('', '## Semantic Handoff Brief (Decisions, Constraints & Next Steps)', semanticBrief);
   }
   if (extraNote) promptLines.push('', `- Additional handoff note: ${extraNote}`);
+
+  if (gitSnapshots.length > 0) {
+    promptLines.push('', '## Git Repository State');
+    for (const g of gitSnapshots) {
+      promptLines.push(`- Repo: ${g.root} (branch: ${g.branch})`);
+      if (g.recentCommits.length > 0) {
+        promptLines.push(`  Recent commits: ${g.recentCommits.join(' | ')}`);
+      }
+      if (g.statusLines.length > 0) {
+        promptLines.push(`  Working tree (${g.statusLines.length} changed):\n    ${g.statusLines.join('\n    ')}`);
+      } else {
+        promptLines.push('  Working tree: clean');
+      }
+    }
+  }
+
+  if (brainArtifacts.length > 0) {
+    promptLines.push('', `- Source session artifacts & scratch files (${brainArtifacts.length}):\n  ${brainArtifacts.join('\n  ')}`);
+  }
   if (summary.editedFiles.length > 0) {
     promptLines.push('', `- Modified files (${summary.editedFiles.length}):\n  ${summary.editedFiles.join('\n  ')}`);
   }
@@ -186,6 +360,13 @@ async function main() {
   if (summary.recentCommands.length > 0) {
     promptLines.push(`- Recent commands: ${summary.recentCommands.join(' | ')}`);
   }
+  if (summary.webSearches.length > 0) {
+    promptLines.push(`- Recent web searches: ${summary.webSearches.join(' | ')}`);
+  }
+  if (summary.recentErrors.length > 0) {
+    promptLines.push(`- Recent errors / blockers (${summary.recentErrors.length}):\n  ${summary.recentErrors.join('\n  ')}`);
+  }
+
   promptLines.push(
     '',
     'IMPORTANT: Re-read any modified/inspected file via read_file before quoting exact line numbers or applying edits. If you need earlier discussion details not in this brief, inspect the source transcript path above.',
@@ -208,9 +389,17 @@ async function main() {
       targetModel,
       newTitle,
       archiveOld,
+      handoffChain: summary.handoffChain,
+      recentUserTurnsCount: summary.recentUserTurns.length,
+      hasAssistantConclusion: Boolean(summary.lastAssistantConclusion),
       hasSemanticBrief: Boolean(semanticBrief),
       hasSteps: Boolean(summary.lastSteps?.length),
       hasFocus: Boolean(summary.lastFocus),
+      gitReposCount: gitSnapshots.length,
+      gitRepos: gitSnapshots.map((g) => ({ root: g.root, branch: g.branch, dirtyCount: g.statusLines.length })),
+      brainArtifactsCount: brainArtifacts.length,
+      webSearchesCount: summary.webSearches.length,
+      recentErrorsCount: summary.recentErrors.length,
       sourceTranscriptPath: summary.logPath,
       promptChars: createBody.prompt[0].text.length,
     }, null, 2));
