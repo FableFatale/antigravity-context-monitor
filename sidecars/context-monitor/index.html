@@ -791,6 +791,23 @@
     min-width: 0;
     flex-shrink: 0;
   }
+  .idle-guard-mode-note {
+    font-size: 11px;
+    line-height: 1.45;
+    color: #92400e;
+    background: rgba(217, 119, 6, 0.08);
+    border: 1px solid rgba(217, 119, 6, 0.22);
+    border-radius: 7px;
+    padding: 6px 9px;
+  }
+  .drawer-section.is-mode-inactive > :not(#acIdleGuardModeNote) {
+    opacity: 0.5;
+  }
+  .drawer-section.is-mode-inactive .p-check,
+  .drawer-section.is-mode-inactive input:disabled,
+  .drawer-section.is-mode-inactive button:disabled {
+    cursor: not-allowed;
+  }
   #acHistoryBox {
     overflow-x: hidden;
     overflow-y: visible;
@@ -1019,7 +1036,7 @@
     <div class="topbar-left">
       <span class="live-dot" id="liveDot"></span>
       <span class="brand-title">Context &amp; Cache</span>
-      <button type="button" class="status-badge ver-pill" id="pluginVerTopBtn" data-i18n-title="pluginVerTopTip" title="Click to check for updates (zero background requests)">v1.8.19</button>
+      <button type="button" class="status-badge ver-pill" id="pluginVerTopBtn" data-i18n-title="pluginVerTopTip" title="Click to check for updates (zero background requests)">v1.8.20</button>
       <span class="status-badge" id="lastActiveBadge" data-i18n="loading">加载中…</span>
       <button type="button" class="status-badge rtk-pill" id="rtkTopBadge" style="display:none" title="RTK Output Condenser"></button>
       <button type="button" class="btn btn-primary btn-xs" id="rtkTopInstallBtn" style="display:none;height:22px;padding:0 9px;border-radius:999px;font-size:11px" data-i18n="rtkInstallBtn">安装 RTK</button>
@@ -1424,7 +1441,7 @@
     </div>
 
     <!-- Dynamic Idle TTL Guard (Context Length + Reset Time + Hourly Limit) -->
-    <div class="drawer-section">
+    <div class="drawer-section" id="acIdleGuardSection">
       <div class="drawer-sec-head">
         <span data-i18n="idleGuardTitle">闲置防过期保护 (Idle TTL)</span>
         <div style="display:flex;align-items:center;gap:6px">
@@ -1432,8 +1449,9 @@
           <button type="button" id="acIdleGuardResetAutoBtn" class="btn btn-xs" style="display:none;color:var(--indigo)" data-i18n="resetAutoBtn">恢复自动</button>
         </div>
       </div>
+      <div id="acIdleGuardModeNote" class="idle-guard-mode-note" style="display:none" data-i18n="idleGuardHookModeNote">仅在「前台自动发送 /compact」或「弹窗确认压缩」模式下生效（无侵入自动接力 / 硬拦截模式下不触发）。</div>
       <label class="p-check">
-        <input type="checkbox" id="acIdleGuardEnabled" checked />
+        <input type="checkbox" id="acIdleGuardEnabled" />
         <span class="p-check-box"></span>
         <span data-i18n="idleGuardEnable">高占用静默超时前自动压缩，避免离开后缓存过期冷重算</span>
       </label>
@@ -1750,6 +1768,7 @@ const I18N = {
     idleGuardBadgeManual: 'Manual',
     idleGuardHintAuto: (minK, mins, lim, samples, used) => `Auto-derived from ${samples} drop-gap samples & threshold: ≥${minK}K & idle ≥${mins}m (used ${used}/${lim} this hour).`,
     idleGuardHintManual: (minK, mins, lim, used) => `Manual override: ≥${minK}K & idle ≥${mins}m (used ${used}/${lim} this hour).`,
+    idleGuardHookModeNote: 'Only active in "Foreground Auto-Send /compact" or "Toast Confirmation" mode (inactive in Auto-Handoff / Hard Block).',
     tagIdle: '[Idle]',
     rtkInstallBtn: 'Install RTK',
     rtkInstallingBtn: 'Installing…',
@@ -2005,6 +2024,7 @@ const I18N = {
     idleGuardBadgeManual: '手动覆盖',
     idleGuardHintAuto: (minK, mins, lim, samples, used) => `已按当前阈值与 ${samples} 条闲置骤降样本动态推导：≥${minK}K 且静默 ≥${mins} 分钟触发（本小时已触发 ${used}/${lim} 次）。`,
     idleGuardHintManual: (minK, mins, lim, used) => `手动覆盖：≥${minK}K 且静默 ≥${mins} 分钟触发（本小时已触发 ${used}/${lim} 次）。`,
+    idleGuardHookModeNote: '仅在「前台自动发送 /compact」或「弹窗确认压缩」模式下生效（无侵入自动接力 / 硬拦截模式下不触发）。',
     tagIdle: '[闲置]',
     rtkInstallBtn: '自动安装 RTK',
     rtkInstallingBtn: '安装中…',
@@ -2260,6 +2280,7 @@ const I18N = {
     idleGuardBadgeManual: '手動',
     idleGuardHintAuto: (minK, mins, lim, samples, used) => `${samples} 件の急落間隔サンプルとしきい値から自動算出：≥${minK}K・無操作 ≥${mins}分（直近1時間 ${used}/${lim} 回）。`,
     idleGuardHintManual: (minK, mins, lim, used) => `手動設定：≥${minK}K・無操作 ≥${mins}分（直近1時間 ${used}/${lim} 回）。`,
+    idleGuardHookModeNote: '「フォアグラウンド自動送信 /compact」または「トースト確認」モードでのみ有効（自動引き継ぎ / ハードブロックでは無効）。',
     tagIdle: '[アイドル]',
     rtkInstallBtn: 'RTK を自動インストール',
     rtkInstallingBtn: 'インストール中…',
@@ -2515,6 +2536,7 @@ const I18N = {
     idleGuardBadgeManual: 'Manuel',
     idleGuardHintAuto: (minK, mins, lim, samples, used) => `Calculé dynamiquement (${samples} échantillons) : ≥${minK}K et inactif ≥${mins} min (${used}/${lim} cette heure).`,
     idleGuardHintManual: (minK, mins, lim, used) => `Manuel : ≥${minK}K et inactif ≥${mins} min (${used}/${lim} cette heure).`,
+    idleGuardHookModeNote: 'Actif uniquement en mode « Envoi auto /compact au premier plan » ou « Confirmation Toast » (inactif en Relais auto / Blocage strict).',
     tagIdle: '[Inactif]',
     rtkInstallBtn: 'Installer RTK',
     rtkInstallingBtn: 'Installation…',
@@ -2770,6 +2792,7 @@ const I18N = {
     idleGuardBadgeManual: 'Manuell',
     idleGuardHintAuto: (minK, mins, lim, samples, used) => `Dynamisch aus ${samples} Einbruch-Intervallen berechnet: ≥${minK}K & Leerlauf ≥${mins} Min. (${used}/${lim} diese Std.).`,
     idleGuardHintManual: (minK, mins, lim, used) => `Manuell: ≥${minK}K & Leerlauf ≥${mins} Min. (${used}/${lim} diese Std.).`,
+    idleGuardHookModeNote: 'Nur im Modus „Vordergrund-Auto-Senden /compact“ oder „Toast-Bestätigung“ aktiv (bei Auto-Handoff / Hard Block inaktiv).',
     tagIdle: '[Leerlauf]',
     rtkInstallBtn: 'RTK installieren',
     rtkInstallingBtn: 'Installiere…',
@@ -3402,10 +3425,10 @@ function renderAutoCompact(d) {
   }
 
   // Dynamic Idle TTL Guard rendering
-  const ig = ac.idleGuard || { enabled: true, mode: 'auto', minK: 120, resetMin: 5, maxPerHour: 6, sampleCount: 0, recentTriggersCount: 0 };
+  const ig = ac.idleGuard || { enabled: false, mode: 'auto', minK: 120, resetMin: 5, maxPerHour: 6, sampleCount: 0, recentTriggersCount: 0 };
   const igEditing = ['acIdleMinK', 'acIdleResetMin', 'acIdleMaxPerHour'].includes(document.activeElement?.id);
   const igEnEl = document.getElementById('acIdleGuardEnabled');
-  if (igEnEl) igEnEl.checked = ig.enabled !== false;
+  if (igEnEl) igEnEl.checked = Boolean(ig.enabled);
   if (!igEditing) {
     const minKEl = document.getElementById('acIdleMinK');
     const resetEl = document.getElementById('acIdleResetMin');
@@ -3427,6 +3450,7 @@ function renderAutoCompact(d) {
       ? dict.idleGuardHintManual(ig.minK, ig.resetMin, ig.maxPerHour, ig.recentTriggersCount || 0)
       : dict.idleGuardHintAuto(ig.minK, ig.resetMin, ig.maxPerHour, ig.sampleCount || 0, ig.recentTriggersCount || 0);
   }
+  syncIdleGuardModeUI();
 
   const tBadge = document.getElementById('acThresholdBadge');
   const resetBtn = document.getElementById('acResetAutoBtn');
@@ -3862,7 +3886,7 @@ function renderPluginUpdateSection(d) {
   const btn = document.getElementById('pluginVerTopBtn');
   if (!btn) return;
   const info = d?.pluginInfo || {};
-  const curVer = info.version || pluginUpdateState.result?.currentVersion || '1.8.19';
+  const curVer = info.version || pluginUpdateState.result?.currentVersion || '1.8.20';
   const isGitRepo = info.isGitRepo !== undefined ? Boolean(info.isGitRepo) : Boolean(pluginUpdateState.result?.isGitRepo);
   const busy = pluginUpdateState.phase === 'checking' || pluginUpdateState.phase === 'updating';
 
@@ -4523,6 +4547,7 @@ async function triggerCompactImmediately(btnEl) {
 /* Bind Controls */
 initCustomSelect('uiLang');
 initCustomSelect('acMode');
+syncIdleGuardModeUI();
 initCustomSelect('acSendKey');
 initCustomSelect('logCtxFilter');
 initCustomSelect('logSort');
@@ -4622,12 +4647,30 @@ document.getElementById('acIdleResetMin').onchange = () => saveAutoCompactSettin
 document.getElementById('acIdleMaxPerHour').onchange = () => saveAutoCompactSettings({ idleGuardMode: 'manual' }, true);
 document.getElementById('acIdleGuardResetAutoBtn').onclick = () => saveAutoCompactSettings({ idleGuardMode: 'auto' });
 bindInfoPopover(document.getElementById('modeInfoWrap'));
+function syncIdleGuardModeUI(modeOverride) {
+  const mode = modeOverride || document.getElementById('acMode')?.value || 'auto_handoff';
+  const isHookMode = mode === 'auto_handoff' || mode === 'hook_block';
+  const sec = document.getElementById('acIdleGuardSection');
+  if (sec) sec.classList.toggle('is-mode-inactive', isHookMode);
+  const note = document.getElementById('acIdleGuardModeNote');
+  if (note) note.style.display = isHookMode ? 'block' : 'none';
+  const igEnEl = document.getElementById('acIdleGuardEnabled');
+  if (igEnEl) igEnEl.disabled = isHookMode;
+  const resetBtn = document.getElementById('acIdleGuardResetAutoBtn');
+  if (resetBtn) resetBtn.disabled = isHookMode;
+  for (const id of ['acIdleMinK', 'acIdleResetMin', 'acIdleMaxPerHour']) {
+    const el = document.getElementById(id);
+    if (el) el.disabled = isHookMode;
+  }
+}
+
 document.getElementById('acMode').onchange = () => {
   const m = document.getElementById('acMode').value;
   const sendKeyRow = document.getElementById('acSendKeyRow');
   if (sendKeyRow) sendKeyRow.style.display = (m === 'ui_send' || m === 'toast_confirm') ? 'flex' : 'none';
   const handoffOptRow = document.getElementById('acHandoffOptRow');
   if (handoffOptRow) handoffOptRow.style.display = m === 'auto_handoff' ? 'flex' : 'none';
+  syncIdleGuardModeUI(m);
   saveAutoCompactSettings({}, true);
 };
 document.getElementById('acHandoffArchiveOld').onchange = () => saveAutoCompactSettings({}, true);
