@@ -134,7 +134,8 @@ Open the **Settings** drawer in the top-right corner of the dashboard to choose 
 
 | Mode | Behavior | Platform |
 | :--- | :--- | :--- |
-| **Auto Silent Compact** (`ui_send`) | Enables internal `PreInvocation` Hook guard and silently sends `/compact` when Antigravity is in the foreground and input is idle, restoring your clipboard afterward. | Windows / macOS |
+| **Non-Intrusive Auto-Handoff** (`auto_handoff`, **Default**) | Zero input/focus intrusion: once threshold is reached, the agent writes a semantic handoff brief and opens a fresh same-model conversation via `ConversationService` API. | Windows / macOS / Linux |
+| **Foreground Auto-Send `/compact`** (`ui_send`) | Antigravity has no background `/compact` API, so this mode visibly pastes and sends `/compact` in the foreground chat input box when idle (default idle wait: `120s`), restoring your clipboard afterward. Use `auto_handoff` or `hook_block` if you do not want the plugin to touch the input box. | Windows / macOS |
 | **Toast Confirm** (`toast_confirm`) | Shows a lightweight confirmation prompt (bottom-right toast on Windows, native dialog on macOS). Click **Compact** to send `/compact` immediately, or **+20K** to defer. | Windows / macOS |
 | **Hard Block** (`hook_block`) | 100% window-free: pauses the next model invocation once the threshold is exceeded until you run `/compact`. | Windows / macOS / Linux |
 

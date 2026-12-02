@@ -267,11 +267,11 @@ function main() {
   }
 
   const cfg = loadJson(CONFIG_PATH, {
-    enabled: false,
+    enabled: true,
     thresholdMode: 'auto',
     thresholdK: 180,
     effectiveThresholdK: 180,
-    mode: 'ui_send',
+    mode: 'auto_handoff',
     subagentOffload: true,
     postCompactLedger: true,
     handoffArchiveOld: true,
@@ -383,7 +383,7 @@ function main() {
   }
 
   const VALID_MODES = new Set(['ui_send', 'toast_confirm', 'hook_block', 'auto_handoff']);
-  const mode = VALID_MODES.has(cfg.mode) ? cfg.mode : 'ui_send';
+  const mode = VALID_MODES.has(cfg.mode) ? cfg.mode : 'auto_handoff';
   const pct = Math.round((snap.contextTotal / thresholdTokens) * 100);
   const curStr = fmtK(snap.contextTotal);
   const thStr = fmtK(thresholdTokens);
@@ -466,6 +466,34 @@ function main() {
 
   // Mode: Hard Block before crossing threshold
   if (mode === 'hook_block') {
+    const lastBlockHist = Number(convState.lastBlockHistoryAt || 0);
+    if (now - lastBlockHist >= 60 * 1000) {
+      convState.lastBlockHistoryAt = now;
+      state[convId] = convState;
+      saveJson(STATE_PATH, state);
+
+      const diskCfg = loadJson(CONFIG_PATH, { ...cfg });
+      const blockMsg = `Context ${curStr} / ${thStr} (${pct}%), paused next invocation until /compact`;
+      const entry = {
+        ts: now,
+        convId,
+        convTitle: String(payload.conversationTitle || convId.slice(0, 8)),
+        contextTotal: snap.contextTotal,
+        thresholdTokens,
+        mode: 'hook_block',
+        triggerReason: 'threshold',
+        ok: true,
+        reason: 'HOOK_BLOCKED',
+        message: blockMsg,
+        isTest: false,
+      };
+      diskCfg.lastTriggeredAt = now;
+      diskCfg.lastTriggeredConvId = convId;
+      diskCfg.lastTriggeredStatus = `已拦截: ${blockMsg}`;
+      diskCfg.history = [entry, ...(Array.isArray(diskCfg.history) ? diskCfg.history : [])].slice(0, 20);
+      saveJson(CONFIG_PATH, diskCfg);
+    }
+
     const out = {
       injectSteps: [
         {

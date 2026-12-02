@@ -82,7 +82,8 @@ npm install
 
 | 策略模式 | 行为说明 | 支持平台 |
 | :--- | :--- | :--- |
-| **全自动静默压缩**（`ui_send`） | 启用内部 `PreInvocation` Hook 收尾护航，仅在 Antigravity 处于前台且键鼠空闲时静默发送 `/compact`，并在发送后还原剪贴板。 | Windows / macOS |
+| **无侵入自动接力**（`auto_handoff`，**默认**） | 不碰输入框与焦点：到达阈值后由 Agent 撰写交接简报并通过官方 `ConversationService` API 开启同模型新会话。 | Windows / macOS / Linux |
+| **前台自动发送 `/compact`**（`ui_send`） | Antigravity 暂无后台 `/compact` 接口，本模式会在前台且键鼠空闲（默认空闲等待 `120s`）时向聊天输入框粘贴并发送 `/compact`，并在发送后还原剪贴板；若不希望触碰输入框，建议使用「无侵入自动接力」或「硬拦截暂停」。 | Windows / macOS |
 | **弹窗确认压缩**（`toast_confirm`） | 弹出轻量确认提醒（Windows 右下角不抢焦点弹窗 / macOS 原生对话框）。点击「确定压缩」立即执行 `/compact`，也可点 `+20K` 延后本次阈值。 | Windows / macOS |
 | **硬拦截暂停**（`hook_block`） | 100% 不碰窗口：超出阈值后暂停下一轮模型调用，直到你主动执行 `/compact` 后恢复放行。 | Windows / macOS / Linux |
 

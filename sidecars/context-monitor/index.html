@@ -1019,7 +1019,7 @@
     <div class="topbar-left">
       <span class="live-dot" id="liveDot"></span>
       <span class="brand-title">Context &amp; Cache</span>
-      <button type="button" class="status-badge ver-pill" id="pluginVerTopBtn" data-i18n-title="pluginVerTopTip" title="Click to check for updates (zero background requests)">v1.8.18</button>
+      <button type="button" class="status-badge ver-pill" id="pluginVerTopBtn" data-i18n-title="pluginVerTopTip" title="Click to check for updates (zero background requests)">v1.8.19</button>
       <span class="status-badge" id="lastActiveBadge" data-i18n="loading">加载中…</span>
       <button type="button" class="status-badge rtk-pill" id="rtkTopBadge" style="display:none" title="RTK Output Condenser"></button>
       <button type="button" class="btn btn-primary btn-xs" id="rtkTopInstallBtn" style="display:none;height:22px;padding:0 9px;border-radius:999px;font-size:11px" data-i18n="rtkInstallBtn">安装 RTK</button>
@@ -1355,8 +1355,12 @@
             <div style="font-size:11.5px;font-weight:700;color:var(--text)" data-i18n="modeInfoTitle">触发模式说明</div>
             <div class="mode-info-list">
               <div class="mode-info-item">
-                <div class="mode-info-name" data-i18n="modeOptUiSend">全自动静默压缩</div>
-                <div class="mode-info-desc" data-i18n="modeDescUiSend">启用内部 Hook 收尾护航，仅在 Antigravity 处于前台且键鼠空闲时静默发送 /compact，绝不抢焦点。</div>
+                <div class="mode-info-name" data-i18n="modeOptAutoHandoff">无侵入自动接力</div>
+                <div class="mode-info-desc" data-i18n="modeDescAutoHandoff">不碰输入框与焦点：到达阈值后由 Agent 撰写交接简报并通过官方 ConversationService API 开启同模型新会话。</div>
+              </div>
+              <div class="mode-info-item">
+                <div class="mode-info-name" data-i18n="modeOptUiSend">前台自动发送 /compact</div>
+                <div class="mode-info-desc" data-i18n="modeDescUiSend">Antigravity 暂无后台 /compact 接口，本模式会在前台空闲时向聊天输入框粘贴并发送 /compact；若不希望触碰输入框，建议使用无侵入自动接力或硬拦截暂停。</div>
               </div>
               <div class="mode-info-item">
                 <div class="mode-info-name" data-i18n="modeOptToast">弹窗确认压缩</div>
@@ -1366,25 +1370,21 @@
                 <div class="mode-info-name" data-i18n="modeOptHookBlock">硬拦截暂停</div>
                 <div class="mode-info-desc" data-i18n="modeDescHookBlock">100% 不碰窗口：到达阈值后暂停下一轮调用，直到手动发送 /compact 后放行。</div>
               </div>
-              <div class="mode-info-item">
-                <div class="mode-info-name" data-i18n="modeOptAutoHandoff">无侵入自动接力</div>
-                <div class="mode-info-desc" data-i18n="modeDescAutoHandoff">不碰输入框与焦点：到达阈值后由 Agent 撰写交接简报并通过官方 ConversationService API 开启同模型新会话。</div>
-              </div>
             </div>
           </div>
         </span>
       </div>
       <div class="p-select-wrap block" data-select-id="acMode">
-        <input type="hidden" id="acMode" value="ui_send" />
+        <input type="hidden" id="acMode" value="auto_handoff" />
         <button type="button" class="p-select-trigger">
           <span class="p-select-label">-</span>
           <svg class="p-select-chev" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M4 6l4 4 4-4" stroke-linecap="round" stroke-linejoin="round"/></svg>
         </button>
         <div class="p-select-menu">
-          <div class="p-select-opt active" data-val="ui_send"><span data-i18n="modeOptUiSend">全自动静默压缩</span><span class="opt-check">✓</span></div>
+          <div class="p-select-opt active" data-val="auto_handoff"><span data-i18n="modeOptAutoHandoff">无侵入自动接力</span><span class="opt-check">✓</span></div>
+          <div class="p-select-opt" data-val="ui_send"><span data-i18n="modeOptUiSend">前台自动发送 /compact</span><span class="opt-check">✓</span></div>
           <div class="p-select-opt" data-val="toast_confirm"><span data-i18n="modeOptToast">弹窗确认压缩</span><span class="opt-check">✓</span></div>
           <div class="p-select-opt" data-val="hook_block"><span data-i18n="modeOptHookBlock">硬拦截暂停</span><span class="opt-check">✓</span></div>
-          <div class="p-select-opt" data-val="auto_handoff"><span data-i18n="modeOptAutoHandoff">无侵入自动接力</span><span class="opt-check">✓</span></div>
         </div>
       </div>
       <div id="acSendKeyRow" style="display:flex;flex-direction:column;gap:4px;margin-top:4px;padding-top:8px;border-top:1px dashed var(--border)">
@@ -1463,7 +1463,7 @@
       <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px">
         <label style="display:flex;flex-direction:column;gap:4px;font-size:11px;color:var(--muted)">
           <span data-i18n="idleWaitLbl">空闲等待 (秒)</span>
-          <input type="number" id="acIdleSec" class="p-input" min="2" max="120" value="8" style="text-align:center" />
+          <input type="number" id="acIdleSec" class="p-input" min="2" max="600" value="120" style="text-align:center" />
         </label>
         <label style="display:flex;flex-direction:column;gap:4px;font-size:11px;color:var(--muted)">
           <span data-i18n="cooldownLbl">最小冷却 (秒)</span>
@@ -1604,11 +1604,11 @@ const I18N = {
     lockManualLbl: 'Lock manual value (otherwise resets after next compaction)',
     behaviorTitle: 'Action on Threshold',
     modeInfoTitle: 'Trigger Mode Guide',
-    modeOptUiSend: 'Auto Silent Compact',
+    modeOptUiSend: 'Foreground Auto-Send /compact',
     modeOptToast: 'Toast Confirm',
     modeOptHookBlock: 'Hard Block',
     modeOptAutoHandoff: 'Non-Intrusive Auto-Handoff',
-    modeDescUiSend: 'Runs internal Hook Guard and silently sends /compact only when Antigravity is in the foreground and input is idle (never steals focus).',
+    modeDescUiSend: 'Antigravity has no background /compact API, so this mode visibly pastes and sends /compact in the foreground chat input box when idle. Use Non-Intrusive Auto-Handoff or Hard Block if you do not want the plugin to touch the input box.',
     modeDescToast: 'Shows a non-focus-stealing bottom-right toast to compact immediately or defer +20K.',
     modeDescHookBlock: '100% window-free: pauses the next model invocation once threshold is reached until /compact is run.',
     modeDescAutoHandoff: 'Zero input/focus intrusion: once threshold is reached, the agent writes a semantic handoff brief and opens a fresh same-model conversation via ConversationService API.',
@@ -1630,7 +1630,7 @@ const I18N = {
     toastConfirmBtn: 'Compact (/compact)',
     toastDismissBtn: 'Later',
     modeShort: {
-      ui_send: 'Auto Silent Compact',
+      ui_send: 'Foreground Auto-Send /compact',
       toast_confirm: 'Toast Confirm',
       hook_block: 'Hard Block',
       auto_handoff: 'Auto-Handoff',
@@ -1859,11 +1859,11 @@ const I18N = {
     lockManualLbl: '锁定手动值（否则压缩一次后恢复自动）',
     behaviorTitle: '到达阈值后的行为',
     modeInfoTitle: '触发模式说明',
-    modeOptUiSend: '全自动静默压缩',
+    modeOptUiSend: '前台自动发送 /compact',
     modeOptToast: '弹窗确认压缩',
     modeOptHookBlock: '硬拦截暂停',
     modeOptAutoHandoff: '无侵入自动接力',
-    modeDescUiSend: '启用内部 Hook 收尾护航，仅在 Antigravity 处于前台且键鼠空闲时静默发送 /compact，绝不抢焦点。',
+    modeDescUiSend: 'Antigravity 暂无后台 /compact 接口，本模式会在前台空闲时向聊天输入框粘贴并发送 /compact；若不希望触碰输入框，建议使用无侵入自动接力或硬拦截暂停。',
     modeDescToast: '到达阈值后在桌面与面板右下角弹出轻量 Toast，点击确定立即压缩，也可 +20K 延后。',
     modeDescHookBlock: '100% 不碰窗口：到达阈值后暂停下一轮调用，直到手动发送 /compact 后放行。',
     modeDescAutoHandoff: '不碰输入框与焦点：到达阈值后由 Agent 撰写交接简报并通过官方 ConversationService API 开启同模型新会话。',
@@ -1885,7 +1885,7 @@ const I18N = {
     toastConfirmBtn: '确定压缩 (/compact)',
     toastDismissBtn: '暂不',
     modeShort: {
-      ui_send: '全自动静默压缩',
+      ui_send: '前台自动发送 /compact',
       toast_confirm: '弹窗确认压缩',
       hook_block: '硬拦截暂停',
       auto_handoff: '无侵入自动接力',
@@ -2114,11 +2114,11 @@ const I18N = {
     lockManualLbl: '手動値をロック（未選択時は次回圧縮後に自動へ復帰）',
     behaviorTitle: 'しきい値到達時の動作',
     modeInfoTitle: 'トリガーモード説明',
-    modeOptUiSend: '全自動サイレント圧縮',
+    modeOptUiSend: 'フォアグラウンド自動送信 /compact',
     modeOptToast: 'トースト確認圧縮',
     modeOptHookBlock: 'ハードブロック停止',
     modeOptAutoHandoff: '非侵入オート引き継ぎ',
-    modeDescUiSend: '内部 Hook ガードを有効にし、Antigravity が前面かつ入力アイドル時のみ /compact を静かに送信します（フォーカスを奪いません）。',
+    modeDescUiSend: 'Antigravity にはバックグラウンド /compact API がないため、このモードは前面アイドル時にチャット入力欄へ /compact を貼り付けて送信します。入力欄に触れたくない場合は非侵入オート引き継ぎまたはハードブロック停止を推奨します。',
     modeDescToast: 'しきい値到達時に画面右下へ軽量トーストを表示。クリックで即時圧縮または +20K 延期できます。',
     modeDescHookBlock: 'ウィンドウ操作なし：しきい値到達時に次の呼び出しを一時停止し、手動で /compact 実行後に再開します。',
     modeDescAutoHandoff: '入力欄やフォーカスに触れず、しきい値到達後にエージェントが引き継ぎ要約を作成し、公式 ConversationService API で同モデルの新セッションを開始します。',
@@ -2140,7 +2140,7 @@ const I18N = {
     toastConfirmBtn: '今すぐ圧縮 (/compact)',
     toastDismissBtn: '後で',
     modeShort: {
-      ui_send: '全自動サイレント圧縮',
+      ui_send: 'フォアグラウンド自動送信 /compact',
       toast_confirm: 'トースト確認圧縮',
       hook_block: 'ハードブロック停止',
       auto_handoff: '自動引き継ぎ',
@@ -2369,11 +2369,11 @@ const I18N = {
     lockManualLbl: 'Verrouiller la valeur manuelle',
     behaviorTitle: 'Action au franchissement du seuil',
     modeInfoTitle: 'Guide des modes',
-    modeOptUiSend: 'Compaction silencieuse auto',
+    modeOptUiSend: 'Envoi auto /compact au premier plan',
     modeOptToast: 'Confirmation par toast',
     modeOptHookBlock: 'Blocage strict',
     modeOptAutoHandoff: 'Relais auto non intrusif',
-    modeDescUiSend: "Active la garde Hook interne et envoie /compact uniquement lorsqu'Antigravity est au premier plan et inactif (sans voler le focus).",
+    modeDescUiSend: "Antigravity ne dispose pas d'API /compact en arrière-plan : ce mode colle et envoie visiblement /compact dans la zone de saisie au premier plan lorsqu'elle est inactive. Préférez Relais auto non intrusif ou Blocage strict pour ne pas toucher à la saisie.",
     modeDescToast: 'Affiche un toast discret en bas à droite pour compacter immédiatement ou reporter de +20K.',
     modeDescHookBlock: "Zéro action fenêtre : met en pause l'invocation suivante au seuil jusqu'à l'exécution manuelle de /compact.",
     modeDescAutoHandoff: "Sans toucher à la saisie ni au focus : l'agent rédige un résumé de relais et ouvre une nouvelle session avec le même modèle via ConversationService API.",
@@ -2395,7 +2395,7 @@ const I18N = {
     toastConfirmBtn: 'Compresser (/compact)',
     toastDismissBtn: 'Plus tard',
     modeShort: {
-      ui_send: 'Compaction silencieuse auto',
+      ui_send: 'Envoi auto /compact au premier plan',
       toast_confirm: 'Confirmation par toast',
       hook_block: 'Blocage strict',
       auto_handoff: 'Relais auto',
@@ -2624,11 +2624,11 @@ const I18N = {
     lockManualLbl: 'Manuellen Wert sperren (sonst nur für nächste Komprimierung)',
     behaviorTitle: 'Verhalten bei Schwellenwert',
     modeInfoTitle: 'Modus-Erklärung',
-    modeOptUiSend: 'Auto-Still-Komprimierung',
+    modeOptUiSend: 'Vordergrund-Auto-Senden /compact',
     modeOptToast: 'Toast-Bestätigung',
     modeOptHookBlock: 'Harte Sperre',
     modeOptAutoHandoff: 'Nicht-invasives Auto-Handoff',
-    modeDescUiSend: 'Aktiviert den internen Hook-Schutz und sendet /compact nur, wenn Antigravity im Vordergrund ist und Eingaben ruhen (kein Fokusverlust).',
+    modeDescUiSend: 'Antigravity bietet keine Hintergrund-/compact-API: Dieser Modus fügt /compact im Leerlauf sichtbar im Vordergrund-Eingabefeld ein und sendet es ab. Nutzen Sie Nicht-invasives Auto-Handoff oder Harte Sperre, wenn das Eingabefeld unberührt bleiben soll.',
     modeDescToast: 'Zeigt unten rechts einen dezenten Toast zum sofortigen Komprimieren oder +20K-Aufschub.',
     modeDescHookBlock: '100 % ohne Fensterzugriff: pausiert den nächsten Aufruf ab dem Schwellenwert bis zum manuellen /compact.',
     modeDescAutoHandoff: 'Ohne Eingabe- oder Fokuszugriff: Der Agent schreibt eine Übergabe-Zusammenfassung und startet per ConversationService API eine neue Sitzung mit demselben Modell.',
@@ -2650,7 +2650,7 @@ const I18N = {
     toastConfirmBtn: 'Komprimieren (/compact)',
     toastDismissBtn: 'Später',
     modeShort: {
-      ui_send: 'Auto-Still-Komprimierung',
+      ui_send: 'Vordergrund-Auto-Senden /compact',
       toast_confirm: 'Toast-Bestätigung',
       hook_block: 'Harte Sperre',
       auto_handoff: 'Auto-Handoff',
@@ -3352,8 +3352,8 @@ function renderAutoCompact(d) {
   const adv = d.thresholdAdvice || {};
 
   if (!acInitialized) {
-    const validModes = ['ui_send', 'toast_confirm', 'hook_block', 'auto_handoff'];
-    const initMode = validModes.includes(cfg.mode) ? cfg.mode : 'ui_send';
+    const validModes = ['auto_handoff', 'ui_send', 'toast_confirm', 'hook_block'];
+    const initMode = validModes.includes(cfg.mode) ? cfg.mode : 'auto_handoff';
     document.getElementById('acEnabled').checked = Boolean(cfg.enabled);
     document.getElementById('acMode').value = initMode;
     syncCustomSelect('acMode');
@@ -3367,7 +3367,7 @@ function renderAutoCompact(d) {
     if (handoffOptRow) {
       handoffOptRow.style.display = initMode === 'auto_handoff' ? 'flex' : 'none';
     }
-    document.getElementById('acIdleSec').value = cfg.idleSeconds || 8;
+    document.getElementById('acIdleSec').value = cfg.idleSeconds || 120;
     document.getElementById('acCooldownSec').value = cfg.cooldownSeconds || 120;
     document.getElementById('acLockManual').checked = tMode === 'manual_fixed';
     document.getElementById('acSubagentOffload').checked = cfg.subagentOffload !== false;
@@ -3516,7 +3516,10 @@ function renderAutoCompact(d) {
   document.getElementById('heroHint').textContent = dict.heroHint(modeLabel, fmtNum(softWarn), fmtNum(adv.observedCeiling || ceiling));
   document.getElementById('heroModeLine').textContent = dict.heroActionLine(dict.modeShort[cfg.mode] || cfg.mode);
 
-  document.getElementById('acLastResult').textContent = cfg.lastTriggeredStatus ? dict.lastExec(cfg.lastTriggeredStatus) : '';
+  const lastResultText = cfg.lastTriggeredStatus
+    ? dict.lastExec(cfg.lastTriggeredStatus)
+    : (cfg.lastSkipReason ? dict.lastExec(`Skip: ${cfg.lastSkipReason}`) : '');
+  document.getElementById('acLastResult').textContent = lastResultText;
 
   const banner = document.getElementById('acAlertBanner');
   if (ac.needsManualAlert && target) {
@@ -3859,7 +3862,7 @@ function renderPluginUpdateSection(d) {
   const btn = document.getElementById('pluginVerTopBtn');
   if (!btn) return;
   const info = d?.pluginInfo || {};
-  const curVer = info.version || pluginUpdateState.result?.currentVersion || '1.8.18';
+  const curVer = info.version || pluginUpdateState.result?.currentVersion || '1.8.19';
   const isGitRepo = info.isGitRepo !== undefined ? Boolean(info.isGitRepo) : Boolean(pluginUpdateState.result?.isGitRepo);
   const busy = pluginUpdateState.phase === 'checking' || pluginUpdateState.phase === 'updating';
 
@@ -4479,7 +4482,7 @@ async function saveAutoCompactSettings(overrides = {}, silent = false) {
     idleGuardMinK: Number(document.getElementById('acIdleMinK').value) || 120,
     idleGuardResetMin: Number(document.getElementById('acIdleResetMin').value) || 5,
     idleGuardMaxPerHour: Number(document.getElementById('acIdleMaxPerHour').value) || 6,
-    idleSeconds: Number(document.getElementById('acIdleSec').value) || 8,
+    idleSeconds: Number(document.getElementById('acIdleSec').value) || 120,
     cooldownSeconds: Number(document.getElementById('acCooldownSec').value) || 120,
     ...overrides,
   };

@@ -691,7 +691,7 @@ function computeThresholdAdvice(events) {
 const AUTO_COMPACT_PATH = join(PLUGIN_DATA_DIR, 'auto-compact.json');
 const AUTO_COMPACT_LOCK_PATH = join(PLUGIN_DATA_DIR, 'auto-compact.lock');
 
-const DEFAULT_AUTO_COMPACT = {
+export const DEFAULT_AUTO_COMPACT = {
   enabled: true,
   lang: 'auto', // 'auto' | 'en' | 'zh' | 'ja' | 'fr' | 'de'
   resolvedLang: '',
@@ -700,9 +700,9 @@ const DEFAULT_AUTO_COMPACT = {
   manualSetAt: 0,
   effectiveThresholdK: 180,
   effectiveThresholdReason: 'Auto-calculated by model & recent history',
-  idleSeconds: 8,
+  idleSeconds: 120,
   cooldownSeconds: 120,
-  mode: 'ui_send', // 'ui_send' | 'toast_confirm' | 'hook_block'
+  mode: 'auto_handoff', // 'auto_handoff' | 'ui_send' | 'toast_confirm' | 'hook_block'
   sendKey: 'enter', // 'enter' | 'ctrl_enter'
   subagentOffload: true,
   postCompactLedger: true,
@@ -718,6 +718,8 @@ const DEFAULT_AUTO_COMPACT = {
   lastTriggeredConvId: '',
   lastTriggeredEventTs: 0,
   lastTriggeredStatus: '',
+  lastSkipReason: '',
+  lastSkipAt: 0,
   history: [],
 };
 
@@ -787,7 +789,7 @@ function loadAutoCompactConfig() {
         ...parsed,
         history: Array.isArray(parsed.history) ? parsed.history.slice(0, 20) : [],
       };
-      if (!VALID_MODES.has(merged.mode)) merged.mode = 'ui_send';
+      if (!VALID_MODES.has(merged.mode)) merged.mode = 'auto_handoff';
       return merged;
     }
   } catch {}
@@ -874,8 +876,30 @@ function extractTitleTokens(text) {
   return [...tokens].slice(0, 14);
 }
 
-function runPowerShellCompact(mode, toastMeta = null, options = {}) {
-  if (process.platform !== 'win32') {
+export function formatPowerShellError(err, stderr = '') {
+  const cleanStderr = String(stderr || '')
+    .replace(/#< CLIXML[\s\S]*/i, '')
+    .trim();
+  const rawMsg = cleanStderr || String(err?.message || 'PowerShell execution failed').trim();
+  const singleLine = rawMsg
+    .split(/\r?\n/)
+    .map((s) => s.trim())
+    .filter(Boolean)
+    .join(' ')
+    .slice(0, 220);
+  const code = err?.code !== undefined && err?.code !== null ? err.code : 'unknown';
+  const signal = err?.signal || 'none';
+  const reason = err?.killed ? 'EXEC_TIMEOUT' : 'EXEC_ERROR';
+  return {
+    ok: false,
+    reason,
+    message: `[code=${code} signal=${signal}] ${singleLine || 'PowerShell execution failed'}`,
+  };
+}
+
+export function runPowerShellCompact(mode, toastMeta = null, options = {}) {
+  const platform = options.platform || process.platform;
+  if (platform !== 'win32' && !options._execFile) {
     return Promise.resolve({
       ok: false,
       reason: 'UNSUPPORTED_PLATFORM',
@@ -973,7 +997,7 @@ function runPowerShellCompact(mode, toastMeta = null, options = {}) {
     ];
 
     let psScript;
-    let timeoutMs = 10000;
+    let timeoutMs = 20000;
 
     if (mode === 'toast_confirm') {
       timeoutMs = 35000;
@@ -984,6 +1008,7 @@ function runPowerShellCompact(mode, toastMeta = null, options = {}) {
       const safeBtnOk = String(tDict.toastConfirm).replace(/'/g, "''");
       const safeBtnNo = String(tDict.toastLater).replace(/'/g, "''");
       psScript = [
+        "$ProgressPreference = 'SilentlyContinue'",
         '[Console]::OutputEncoding = [System.Text.Encoding]::UTF8',
         'Add-Type -AssemblyName System.Windows.Forms',
         'Add-Type -AssemblyName System.Drawing',
@@ -1084,6 +1109,7 @@ function runPowerShellCompact(mode, toastMeta = null, options = {}) {
       ].join('\r\n');
     } else {
       psScript = [
+        "$ProgressPreference = 'SilentlyContinue'",
         '[Console]::OutputEncoding = [System.Text.Encoding]::UTF8',
         'Add-Type -AssemblyName System.Windows.Forms',
         'Add-Type @"',
@@ -1110,18 +1136,14 @@ function runPowerShellCompact(mode, toastMeta = null, options = {}) {
       ].join('\r\n');
     }
 
-    const encoded = Buffer.from(psScript, 'utf16le').toString('base64');
-    execFile(
+    const execFn = options._execFile || execFile;
+    const child = execFn(
       'powershell.exe',
-      ['-NoProfile', '-WindowStyle', 'Hidden', '-STA', '-EncodedCommand', encoded],
+      ['-NoProfile', '-WindowStyle', 'Hidden', '-STA', '-Command', '-'],
       { timeout: timeoutMs, encoding: 'utf8', windowsHide: true },
       (err, stdout, stderr) => {
         if (err) {
-          resolve({
-            ok: false,
-            reason: 'EXEC_ERROR',
-            message: (stderr || err.message || 'PowerShell 执行失败').trim().slice(0, 200),
-          });
+          resolve(formatPowerShellError(err, stderr));
           return;
         }
         const line = String(stdout || '').trim().split(/\r?\n/).pop() || '';
@@ -1132,6 +1154,10 @@ function runPowerShellCompact(mode, toastMeta = null, options = {}) {
         }
       }
     );
+    if (child && child.stdin) {
+      if (typeof child.stdin.on === 'function') child.stdin.on('error', () => {});
+      child.stdin.end(psScript, 'utf8');
+    }
   });
 }
 
@@ -1373,29 +1399,45 @@ function loadHookState() {
   return {};
 }
 
-function getLatestActiveWatermark(maxIdleMs = 0) {
-  const convs = getAllConversations();
-  const now = Date.now();
-  const hookState = loadHookState();
-  for (const c of convs.slice(0, 5)) {
+export function selectActiveWatermark(
+  convs,
+  hookState = {},
+  convServiceMap = new Map(),
+  now = Date.now(),
+  maxIdleMs = 0,
+  options = {}
+) {
+  if (!Array.isArray(convs) || convs.length === 0) return null;
+  const topLevel = [];
+  for (const c of convs) {
+    if (!c) continue;
+    const lsMeta = convServiceMap && typeof convServiceMap.get === 'function' ? convServiceMap.get(c.id) : null;
+    if (Boolean(c.lsParentId || lsMeta?.parentConversationId)) continue;
+    topLevel.push(c);
+    if (topLevel.length >= 8) break;
+  }
+
+  const candidates = [];
+  for (const c of topLevel) {
     if (maxIdleMs > 0 && now - c.mtimeMs > maxIdleMs) continue;
     if (!c.events || c.events.length === 0) continue;
     const lastEv = c.events[c.events.length - 1];
     const lastCp = c.events.findLast((e) => e.type === 'CHECKPOINT');
-    const hs = hookState[c.id] || {};
+    const hs = (hookState && hookState[c.id]) || {};
     const hookBusy = Boolean(
       hs.turnActive &&
       !hs.fullyIdle &&
       (hs.startedAt || 0) > (hs.stoppedAt || 0) &&
       now - (hs.startedAt || 0) < 10 * 60 * 1000
     );
-    const lsState = c.lsRunState || convServiceCache.map.get(c.id)?.runState || '';
+    const lsMeta = convServiceMap && typeof convServiceMap.get === 'function' ? convServiceMap.get(c.id) : null;
+    const lsState = c.lsRunState || lsMeta?.runState || '';
     const hasAuthRunState = lsState === 'RUN_STATE_RUNNING' || lsState === 'RUN_STATE_CANCELLING' || lsState === 'RUN_STATE_IDLE';
     const agentBusy = hasAuthRunState
       ? (lsState === 'RUN_STATE_RUNNING' || lsState === 'RUN_STATE_CANCELLING')
       : Boolean(c.transcriptBusy || hookBusy);
     const liveTokens = lastEv.liveContextTokens ?? lastEv.contextTotal;
-    return {
+    candidates.push({
       convId: c.id,
       convTitle: c.title,
       model: lastEv.model || c.model || 'unknown',
@@ -1408,9 +1450,22 @@ function getLatestActiveWatermark(maxIdleMs = 0) {
       lastEventType: lastEv.type,
       lastCheckpointTs: lastCp?.ts || 0,
       mtimeMs: c.mtimeMs,
-    };
+    });
   }
-  return null;
+
+  if (candidates.length === 0) return null;
+  const preferThresh = Number(options?.preferIdleOverThresholdTokens) || 0;
+  if (preferThresh > 0) {
+    const idleOver = candidates.find(
+      (wm) => !wm.agentBusy && wm.lastEventType !== 'CHECKPOINT' && wm.contextTotal >= preferThresh
+    );
+    if (idleOver) return idleOver;
+  }
+  return candidates[0];
+}
+
+function getLatestActiveWatermark(maxIdleMs = 0, options = {}) {
+  return selectActiveWatermark(getAllConversations(), loadHookState(), convServiceCache.map, Date.now(), maxIdleMs, options);
 }
 
 function computeAutoThresholdForTarget(target) {
@@ -1678,27 +1733,45 @@ async function triggerCompactNow(source = 'manual_toast') {
 async function evaluateAutoCompact(forceTest = false) {
   syncAutoCompactConfigFromDisk();
   if (autoCompactRunning) return { skipped: true, reason: 'BUSY' };
-  const target = getLatestActiveWatermark(forceTest ? 0 : 30 * 60 * 1000);
+  const hintThresholdTokens = (Number(autoCompactConfig.effectiveThresholdK) || Number(autoCompactConfig.thresholdK) || 180) * 1000;
+  const target = getLatestActiveWatermark(
+    forceTest ? 0 : 30 * 60 * 1000,
+    forceTest ? {} : { preferIdleOverThresholdTokens: hintThresholdTokens }
+  );
   const eff = resolveEffectiveThreshold(target);
   const idleGuard = resolveEffectiveIdleGuard(eff.effectiveK);
   const now = Date.now();
   const thresholdTokens = eff.effectiveTokens;
-  const idleMs = Math.max(2, Number(autoCompactConfig.idleSeconds) || 8) * 1000;
+  const idleMs = Math.max(2, Number(autoCompactConfig.idleSeconds) || 120) * 1000;
   const cooldownMs = Math.max(15, Number(autoCompactConfig.cooldownSeconds) || 120) * 1000;
-  const mode = VALID_MODES.has(autoCompactConfig.mode) ? autoCompactConfig.mode : 'ui_send';
+  const mode = VALID_MODES.has(autoCompactConfig.mode) ? autoCompactConfig.mode : 'auto_handoff';
   let triggerReason = 'threshold';
 
+  const recordSkip = (reason) => {
+    if (forceTest || !reason) return;
+    if (autoCompactConfig.lastSkipReason !== reason || now - (autoCompactConfig.lastSkipAt || 0) >= 30000) {
+      autoCompactConfig.lastSkipReason = reason;
+      autoCompactConfig.lastSkipAt = now;
+      saveAutoCompactConfig(autoCompactConfig);
+      try { autoCompactConfigMtime = statSync(AUTO_COMPACT_PATH).mtimeMs; } catch {}
+    }
+  };
+  const skipWith = (reason) => {
+    recordSkip(reason);
+    return { skipped: true, reason };
+  };
+
   if (!forceTest) {
-    if (!autoCompactConfig.enabled) return { skipped: true, reason: 'DISABLED' };
-    if (mode === 'hook_block' || mode === 'auto_handoff') return { skipped: true, reason: 'HANDLED_BY_HOOK' };
-    if (!target) return { skipped: true, reason: 'NO_ACTIVE_SESSION' };
-    if (target.lastEventType === 'CHECKPOINT') return { skipped: true, reason: 'ALREADY_COMPACTED' };
+    if (!autoCompactConfig.enabled) return skipWith('DISABLED');
+    if (mode === 'hook_block' || mode === 'auto_handoff') return skipWith('HANDLED_BY_HOOK');
+    if (!target) return skipWith('NO_ACTIVE_SESSION');
+    if (target.lastEventType === 'CHECKPOINT') return skipWith('ALREADY_COMPACTED');
     if (
       autoCompactConfig.lastTriggeredConvId === target.convId &&
       autoCompactConfig.lastTriggeredEventTs &&
       autoCompactConfig.lastTriggeredEventTs === target.lastEventTs
     ) {
-      return { skipped: true, reason: 'ALREADY_TRIGGERED_FOR_TURN' };
+      return skipWith('ALREADY_TRIGGERED_FOR_TURN');
     }
     const isOverThreshold = target.contextTotal >= thresholdTokens;
     const idleElapsedMs = now - target.lastEventTs;
@@ -1708,21 +1781,21 @@ async function evaluateAutoCompact(forceTest = false) {
       target.contextTotal >= idleGuard.minTokens &&
       idleElapsedMs >= idleGuard.resetMs
     );
-    if (!isOverThreshold && !isIdleTtlReady) return { skipped: true, reason: 'BELOW_THRESHOLD' };
+    if (!isOverThreshold && !isIdleTtlReady) return skipWith('BELOW_THRESHOLD');
     if (isIdleTtlReady && idleGuard.recentTriggersCount >= idleGuard.maxPerHour) {
-      return { skipped: true, reason: 'IDLE_LIMIT_REACHED' };
+      return skipWith('IDLE_LIMIT_REACHED');
     }
     if (isIdleTtlReady) triggerReason = 'idle_ttl';
-    if (now < (autoCompactConfig.snoozedUntil || 0)) return { skipped: true, reason: 'SNOOZED' };
-    if (target.agentBusy) return { skipped: true, reason: 'AGENT_WORKING' };
-    if (idleElapsedMs < idleMs) return { skipped: true, reason: 'SESSION_BUSY' };
-    if (now - (autoCompactConfig.lastTriggeredAt || 0) < cooldownMs) return { skipped: true, reason: 'COOLDOWN' };
+    if (now < (autoCompactConfig.snoozedUntil || 0)) return skipWith('SNOOZED');
+    if (target.agentBusy) return skipWith('AGENT_WORKING');
+    if (idleElapsedMs < idleMs) return skipWith('SESSION_BUSY');
+    if (now - (autoCompactConfig.lastTriggeredAt || 0) < cooldownMs) return skipWith('COOLDOWN');
   }
 
   let lockAcquired = false;
   if (!forceTest) {
     lockAcquired = acquireCrossProcessLock();
-    if (!lockAcquired) return { skipped: true, reason: 'LOCKED_OTHER_PROCESS' };
+    if (!lockAcquired) return skipWith('LOCKED_OTHER_PROCESS');
   }
 
   autoCompactRunning = true;
@@ -1736,13 +1809,13 @@ async function evaluateAutoCompact(forceTest = false) {
         autoCompactConfig.lastTriggeredEventTs &&
         autoCompactConfig.lastTriggeredEventTs === target.lastEventTs
       ) {
-        return { skipped: true, reason: 'ALREADY_TRIGGERED_FOR_TURN' };
+        return skipWith('ALREADY_TRIGGERED_FOR_TURN');
       }
       if (nowLocked - (autoCompactConfig.lastTriggeredAt || 0) < cooldownMs) {
-        return { skipped: true, reason: 'COOLDOWN' };
+        return skipWith('COOLDOWN');
       }
       if (nowLocked < (autoCompactConfig.snoozedUntil || 0)) {
-        return { skipped: true, reason: 'SNOOZED' };
+        return skipWith('SNOOZED');
       }
     }
     const tDict = BACKEND_I18N[resolveLang(autoCompactConfig)] || BACKEND_I18N.en;
@@ -1774,6 +1847,12 @@ async function evaluateAutoCompact(forceTest = false) {
           reason: 'HOOK_ACTIVE',
           message: `Hook 硬拦截已就绪：下次对话前若上下文占用 >= ${eff.effectiveK}K 将自动暂停等待 /compact`,
         }
+      : mode === 'auto_handoff'
+      ? {
+          ok: true,
+          reason: 'HANDOFF_READY',
+          message: `无侵入自动接力已就绪：下次对话前若上下文占用 >= ${eff.effectiveK}K 将由 Agent 撰写交接简报并通过 ConversationService API 开启新会话`,
+        }
       : await runPlatformCompact(mode, toastMeta, {
           requireForeground: !forceTest && mode === 'ui_send',
           minInputIdleMs: !forceTest && mode === 'ui_send' ? Math.min(6000, Math.max(3000, Math.floor(idleMs * 0.6))) : 0,
@@ -1786,6 +1865,8 @@ async function evaluateAutoCompact(forceTest = false) {
         snoozeAutoCompact({ bumpK: res.bumpK });
       }
       autoCompactConfig.lastTriggeredStatus = `静默挂起: ${res.message}`;
+      autoCompactConfig.lastSkipReason = res.reason || 'DEFERRED';
+      autoCompactConfig.lastSkipAt = now;
       saveAutoCompactConfig(autoCompactConfig);
       try { autoCompactConfigMtime = statSync(AUTO_COMPACT_PATH).mtimeMs; } catch {}
       return { skipped: true, deferred: true, reason: res.reason, message: res.message };
@@ -1806,6 +1887,7 @@ async function evaluateAutoCompact(forceTest = false) {
     if (!forceTest) {
       autoCompactConfig.lastTriggeredAt = now;
       autoCompactConfig.lastTriggeredConvId = entry.convId;
+      autoCompactConfig.lastSkipReason = '';
       if (res.ok && target?.lastEventTs) {
         autoCompactConfig.lastTriggeredEventTs = target.lastEventTs;
       }
@@ -2579,7 +2661,7 @@ export function updateAutoCompactConfig(body = {}) {
     autoCompactConfig.thresholdK = Math.max(50, Math.min(500, Number(body.thresholdK) || 180));
     if (autoCompactConfig.thresholdMode === 'manual_next') autoCompactConfig.manualSetAt = Date.now();
   }
-  if (body.idleSeconds !== undefined) autoCompactConfig.idleSeconds = Math.max(2, Math.min(120, Number(body.idleSeconds) || 8));
+  if (body.idleSeconds !== undefined) autoCompactConfig.idleSeconds = Math.max(2, Math.min(600, Number(body.idleSeconds) || 120));
   if (body.cooldownSeconds !== undefined) autoCompactConfig.cooldownSeconds = Math.max(15, Math.min(3600, Number(body.cooldownSeconds) || 120));
   if (VALID_MODES.has(body.mode)) autoCompactConfig.mode = body.mode;
   if (VALID_SEND_KEYS.has(body.sendKey)) autoCompactConfig.sendKey = body.sendKey;
