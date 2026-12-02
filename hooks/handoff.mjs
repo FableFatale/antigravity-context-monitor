@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 
@@ -173,6 +173,36 @@ function collectBrainArtifacts(convId, briefPath) {
 
   scanDir(brainDir);
   return items.slice(0, 12);
+}
+
+function copyBrainArtifacts(sourceConvId, targetConvId) {
+  if (!sourceConvId || !targetConvId || sourceConvId === targetConvId) return [];
+  const srcDir = join(APP_DATA, 'brain', sourceConvId);
+  if (!existsSync(srcDir)) return [];
+  const dstDir = join(APP_DATA, 'brain', targetConvId);
+  const copied = [];
+  let entries = [];
+  try {
+    entries = readdirSync(srcDir, { withFileTypes: true });
+  } catch {
+    return [];
+  }
+  try {
+    mkdirSync(dstDir, { recursive: true });
+  } catch {
+    return [];
+  }
+  for (const ent of entries) {
+    if (!ent.isFile() || ent.name.startsWith('.')) continue;
+    const srcPath = join(srcDir, ent.name);
+    const dstPath = join(dstDir, ent.name);
+    if (existsSync(dstPath)) continue;
+    try {
+      copyFileSync(srcPath, dstPath);
+      copied.push(ent.name);
+    } catch {}
+  }
+  return copied;
 }
 
 function parseTranscript(convId) {
@@ -496,6 +526,9 @@ async function main() {
     throw new Error(`CreateConversation did not return conversation.id: ${JSON.stringify(created)}`);
   }
 
+  // Carry over top-level artifacts (and their .metadata.json) into the new conversation's brain dir
+  const copiedArtifacts = copyBrainArtifacts(convId, newConvId);
+
   // UpdateConversation returns top-level Conversation object (only after newConvId is confirmed)
   const oldAnnotations = {
     title: oldTitle.startsWith('[已接力]') ? oldTitle : `[已接力] ${cleanTitle}`,
@@ -545,6 +578,7 @@ async function main() {
     model: targetModel,
     projectId: projectId || 'outside-of-project',
     archivedOld: Boolean(archiveOld),
+    copiedArtifactsCount: copiedArtifacts.length,
     historyRecorded,
     oldAnnotations: updatedOld.annotations || {},
   }, null, 2));
