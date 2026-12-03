@@ -384,6 +384,7 @@ function copyBrainArtifacts(sourceConvId, targetConvId) {
   }
   for (const ent of entries) {
     if (!ent.isFile() || ent.name.startsWith('.')) continue;
+    if (ent.name === 'handoff-summary.md' || ent.name === 'handoff-summary.md.metadata.json') continue;
     const srcPath = join(srcDir, ent.name);
     const dstPath = join(dstDir, ent.name);
     if (existsSync(dstPath)) continue;
@@ -393,6 +394,57 @@ function copyBrainArtifacts(sourceConvId, targetConvId) {
     } catch {}
   }
   return copied;
+}
+
+function writeHandoffSummaryArtifact(targetConvId, info) {
+  if (!targetConvId) return false;
+  const dstDir = join(APP_DATA, 'brain', targetConvId);
+  try {
+    mkdirSync(dstDir, { recursive: true });
+    const nowIso = new Date().toISOString();
+    const srcShort = String(info.sourceConvId || '').slice(0, 8);
+    const lines = [
+      `# Handoff Summary — ${info.cleanTitle} (Hop #${info.hopCount})`,
+      '',
+      `- **Source Conversation**: [${srcShort}](conversation://${info.sourceConvId}) (\`~${Math.round((info.sourceTokens || 0) / 1000)}K\` tokens, \`${info.userTurns || 0}\` user turns)`,
+      `- **Model**: \`${info.model || 'unknown'}\``,
+      `- **Handoff Time**: \`${nowIso}\``,
+      `- **Source Transcript**: \`${info.sourceTranscriptPath || ''}\``,
+    ];
+    if (Array.isArray(info.handoffChain) && info.handoffChain.length > 0) {
+      const chainLinks = info.handoffChain
+        .map((id, idx) => `[Hop ${idx + 1}: ${String(id).slice(0, 8)}](conversation://${id})`)
+        .join(' → ');
+      lines.push(`- **Handoff Chain**: ${chainLinks}`);
+    }
+    if (info.semanticBrief) {
+      lines.push('', '---', '', info.semanticBrief);
+    }
+    if (info.carriedInvariants) {
+      lines.push('', '## Persistent Invariants (Carried Forward Verbatim)', '', info.carriedInvariants);
+    }
+    if (Array.isArray(info.projectDocs) && info.projectDocs.length > 0) {
+      lines.push('', '## Project Memory & Anchor Docs', ...info.projectDocs.map((p) => `- \`${p}\``));
+    }
+    if (Array.isArray(info.editedFiles) && info.editedFiles.length > 0) {
+      lines.push('', '## Recent Modified Files', ...info.editedFiles.map((f) => `- \`${f}\``));
+    }
+    const mdPath = join(dstDir, 'handoff-summary.md');
+    const metaPath = join(dstDir, 'handoff-summary.md.metadata.json');
+    writeFileSync(mdPath, `${lines.join('\n')}\n`, 'utf-8');
+    writeFileSync(
+      metaPath,
+      JSON.stringify({
+        summary: `Auto-Handoff Summary (Hop #${info.hopCount}) from ${srcShort}: semantic brief, clickable handoff chain, anchor docs, and persistent invariants.`,
+        updatedAt: nowIso,
+        userFacing: true,
+      }, null, 2),
+      'utf-8'
+    );
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 function parseTranscript(convId) {
@@ -747,6 +799,22 @@ async function main() {
   // Carry over top-level artifacts (and their .metadata.json) into the new conversation's brain dir
   const copiedArtifacts = copyBrainArtifacts(convId, newConvId);
 
+  // Write a fresh user-facing handoff-summary.md artifact so the new session's right-side panel is never empty
+  const handoffSummaryArtifact = writeHandoffSummaryArtifact(newConvId, {
+    sourceConvId: convId,
+    cleanTitle,
+    hopCount: summary.handoffChain.length + 1,
+    sourceTokens: summary.lastTokens,
+    userTurns: summary.userTurns,
+    model: targetModel,
+    sourceTranscriptPath: summary.logPath,
+    handoffChain: summary.handoffChain,
+    semanticBrief,
+    carriedInvariants,
+    projectDocs,
+    editedFiles: summary.editedFiles,
+  });
+
   // UpdateConversation returns top-level Conversation object (only after newConvId is confirmed)
   const oldAnnotations = {
     title: oldTitle.startsWith('[已接力]') ? oldTitle : `[已接力] ${cleanTitle}`,
@@ -806,6 +874,7 @@ async function main() {
     hasCarriedInvariants: Boolean(carriedInvariants),
     projectDocsCount: projectDocs.length,
     copiedArtifactsCount: copiedArtifacts.length,
+    handoffSummaryArtifact,
     recentErrorsCount: summary.recentErrors.length,
     runtimeModuleErrCount: summary.runtimeModuleErrCount,
   });
@@ -818,6 +887,7 @@ async function main() {
     projectId: projectId || 'outside-of-project',
     archivedOld: Boolean(archiveOld),
     copiedArtifactsCount: copiedArtifacts.length,
+    handoffSummaryArtifact,
     briefChars: semanticBrief.length,
     promptChars: createBody.prompt[0].text.length,
     projectDocsCount: projectDocs.length,
