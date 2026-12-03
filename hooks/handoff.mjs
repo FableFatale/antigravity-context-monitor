@@ -1,10 +1,67 @@
-import { execFileSync } from 'node:child_process';
-import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { execFileSync, execSync } from 'node:child_process';
+import { appendFileSync, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 
 const APP_DATA = process.env.ANTIGRAVITY_APP_DATA_DIR || join(homedir(), '.gemini', 'antigravity');
-const AUTO_COMPACT_PATH = join(APP_DATA, 'plugin_data', 'context-monitor', 'auto-compact.json');
+const PLUGIN_DATA_DIR = join(APP_DATA, 'plugin_data', 'context-monitor');
+const AUTO_COMPACT_PATH = join(PLUGIN_DATA_DIR, 'auto-compact.json');
+const AUDIT_LOG_PATH = join(PLUGIN_DATA_DIR, 'handoff-audit.jsonl');
+
+function getPostHandoffCommand() {
+  try {
+    if (!existsSync(AUTO_COMPACT_PATH)) return '';
+    const cfg = JSON.parse(readFileSync(AUTO_COMPACT_PATH, 'utf-8'));
+    return typeof cfg?.postHandoffCommand === 'string' ? cfg.postHandoffCommand.trim() : '';
+  } catch {
+    return '';
+  }
+}
+
+function runPostHandoffAudit(record) {
+  const result = {
+    auditLogged: false,
+    auditLogPath: AUDIT_LOG_PATH,
+    hookExecuted: false,
+    hookOk: null,
+  };
+  try {
+    mkdirSync(PLUGIN_DATA_DIR, { recursive: true });
+    appendFileSync(AUDIT_LOG_PATH, `${JSON.stringify(record)}\n`, 'utf-8');
+    result.auditLogged = true;
+  } catch (err) {
+    result.auditError = String(err?.message || err).slice(0, 200);
+  }
+
+  const cmd = getPostHandoffCommand();
+  if (!cmd) return result;
+
+  result.hookExecuted = true;
+  try {
+    const stdout = execSync(cmd, {
+      encoding: 'utf-8',
+      timeout: 15000,
+      stdio: ['ignore', 'pipe', 'pipe'],
+      env: {
+        ...process.env,
+        HANDOFF_SOURCE_CONV_ID: String(record.sourceConvId || ''),
+        HANDOFF_NEW_CONV_ID: String(record.newConvId || ''),
+        HANDOFF_TITLE: String(record.title || ''),
+        HANDOFF_BRIEF_CHARS: String(record.briefChars || 0),
+        HANDOFF_PROMPT_CHARS: String(record.promptChars || 0),
+        HANDOFF_AUDIT_LOG: AUDIT_LOG_PATH,
+        HANDOFF_AUDIT_JSON: JSON.stringify(record),
+      },
+    });
+    result.hookOk = true;
+    const trimmed = String(stdout || '').trim();
+    if (trimmed) result.hookOutputPreview = trimmed.slice(0, 240);
+  } catch (err) {
+    result.hookOk = false;
+    result.hookError = String(err?.stderr || err?.message || err).replace(/\s+/g, ' ').trim().slice(0, 240);
+  }
+  return result;
+}
 
 function recordAutoHandoffHistory({ convId, convTitle, contextTotal, newConvId, archiveOld, ok, reason, message }) {
   try {
@@ -356,11 +413,13 @@ function parseTranscript(convId) {
   const readFiles = new Map();
   const recentCommands = [];
   const recentErrors = [];
+  let runtimeModuleErrCount = 0;
   const webSearches = new Set();
   const confirmedDecisions = [];
   let pendingAskQuestions = null;
 
-  for (const line of lines) {
+  for (let lineIdx = 0; lineIdx < lines.length; lineIdx++) {
+    const line = lines[lineIdx];
     let o;
     try {
       o = JSON.parse(line);
@@ -384,8 +443,11 @@ function parseTranscript(convId) {
         const exitMatch = o.content.match(/Command exited with code (\d+)/);
         if (exitMatch && Number(exitMatch[1]) !== 0) {
           const outPart = o.content.split(/Command output:\s*/i)[1] || o.content;
+          if (lineIdx > 0 && outPart.includes('Cannot find module')) {
+            runtimeModuleErrCount++;
+          }
           const cleanErr = outPart.replace(/\s+/g, ' ').trim().slice(0, 180);
-          if (cleanErr) recentErrors.push(`[exit ${exitMatch[1]}] ${cleanErr}`);
+          if (cleanErr) recentErrors.push({ lineIdx, text: `[exit ${exitMatch[1]}] ${cleanErr}` });
         }
       }
     }
@@ -426,7 +488,9 @@ function parseTranscript(convId) {
 
     if (o.type === 'ERROR_MESSAGE' && o.error) {
       const errText = String(o.error).replace(/\s+/g, ' ').trim().slice(0, 180);
-      if (errText) recentErrors.push(errText);
+      if (errText && !/^API error \(attempt \d+\):/i.test(errText)) {
+        recentErrors.push({ lineIdx, text: errText });
+      }
     }
 
     if (Array.isArray(o.tool_calls)) {
@@ -474,6 +538,12 @@ function parseTranscript(convId) {
 
   if (!handoffChain.includes(convId)) handoffChain.push(convId);
 
+  const errorTailCutoff = Math.max(0, lines.length - 20);
+  const tailErrors = recentErrors
+    .filter((e) => e.lineIdx >= errorTailCutoff)
+    .slice(-3)
+    .map((e) => e.text);
+
   const rawEditedPaths = [...editedFiles.keys()];
   return {
     logPath,
@@ -489,7 +559,8 @@ function parseTranscript(convId) {
     editedFiles: [...editedFiles.entries()].slice(-12).map(([p, op]) => `${p} (${op})`),
     readFiles: [...readFiles.entries()].slice(-10).map(([p, r]) => `${p} [${r}]`),
     recentCommands: recentCommands.slice(-8),
-    recentErrors: recentErrors.slice(-4),
+    recentErrors: tailErrors,
+    runtimeModuleErrCount,
     webSearches: [...webSearches].slice(-5),
     confirmedDecisions: confirmedDecisions.slice(-4),
   };
@@ -644,6 +715,7 @@ async function main() {
       recentUserTurnsCount: summary.recentUserTurns.length,
       hasAssistantConclusion: Boolean(summary.lastAssistantConclusion),
       hasSemanticBrief: Boolean(semanticBrief),
+      briefChars: semanticBrief.length,
       projectDocsCount: projectDocs.length,
       hasCarriedInvariants: Boolean(carriedInvariants),
       hasSteps: Boolean(summary.lastSteps?.length),
@@ -654,6 +726,9 @@ async function main() {
       webSearchesCount: summary.webSearches.length,
       confirmedDecisionsCount: summary.confirmedDecisions.length,
       recentErrorsCount: summary.recentErrors.length,
+      runtimeModuleErrCount: summary.runtimeModuleErrCount,
+      postHandoffCommandConfigured: Boolean(getPostHandoffCommand()),
+      auditLogPath: AUDIT_LOG_PATH,
       sourceTranscriptPath: summary.logPath,
       promptChars: createBody.prompt[0].text.length,
     }, null, 2));
@@ -714,6 +789,27 @@ async function main() {
     message: handoffMsg,
   });
 
+  const auditResult = runPostHandoffAudit({
+    ts: new Date().toISOString(),
+    sourceConvId: convId,
+    newConvId,
+    title: cleanTitle,
+    model: targetModel,
+    projectId: projectId || 'outside-of-project',
+    hopCount: summary.handoffChain.length + 1,
+    sourceTokens: summary.lastTokens,
+    userTurns: summary.userTurns,
+    archivedOld: Boolean(archiveOld),
+    briefChars: semanticBrief.length,
+    promptChars: createBody.prompt[0].text.length,
+    hasPersistentInvariants: /^##\s+Persistent Invariants\b/mi.test(semanticBrief) || Boolean(carriedInvariants),
+    hasCarriedInvariants: Boolean(carriedInvariants),
+    projectDocsCount: projectDocs.length,
+    copiedArtifactsCount: copiedArtifacts.length,
+    recentErrorsCount: summary.recentErrors.length,
+    runtimeModuleErrCount: summary.runtimeModuleErrCount,
+  });
+
   console.log(JSON.stringify({
     ok: true,
     sourceConvId: convId,
@@ -722,9 +818,13 @@ async function main() {
     projectId: projectId || 'outside-of-project',
     archivedOld: Boolean(archiveOld),
     copiedArtifactsCount: copiedArtifacts.length,
+    briefChars: semanticBrief.length,
+    promptChars: createBody.prompt[0].text.length,
     projectDocsCount: projectDocs.length,
     hasCarriedInvariants: Boolean(carriedInvariants),
+    runtimeModuleErrCount: summary.runtimeModuleErrCount,
     historyRecorded,
+    postHandoffAudit: auditResult,
     oldAnnotations: updatedOld.annotations || {},
   }, null, 2));
 }
