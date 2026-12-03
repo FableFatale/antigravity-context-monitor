@@ -578,7 +578,7 @@ function main() {
             systemMessage:
               `[Context Guard · Non-Intrusive Auto-Handoff (${fmtK(snap.contextTotal)} / ${fmtK(thresholdTokens)})]\n` +
               `Active context has reached the compaction threshold. Execute a lossless non-intrusive session handoff once the current atomic step is done:\n` +
-              `1. Write a concise semantic handoff brief to \`${briefFile}\` via \`write_file\` (covering: Core Goal, Key Decisions Made, Ruled-Out Options, Active User Constraints, and Next Pending Steps).\n` +
+              `1. Write a concise semantic handoff brief to \`${briefFile}\` via \`write_file\` (covering: Core Goal, Key Decisions Made, Ruled-Out Options, Active User Constraints, Next Pending Steps, and a REQUIRED \`## Persistent Invariants\` section containing: (a) Runtime & Dependencies — \`cwd\`, \`node_modules\`/venv paths, and key commands; (b) Script/Business Invariants — non-negotiable logic rules; (c) verbatim carryover of any \`## Persistent Invariants\` from earlier handoff hops — add/update only, never shrink away).\n` +
               `2. Run \`node "${handoffScript}" --brief-file "${briefFile}"${archiveFlag}\` via \`run_command\` (which has ANTIGRAVITY_LS_ADDRESS & ANTIGRAVITY_CSRF_TOKEN).\n` +
               `3. Present the returned \`newConvId\` to the user as \`[继续新会话](conversation://<newConvId>)\`.`,
           },

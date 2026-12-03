@@ -138,6 +138,139 @@ function collectGitSnapshots(editedPaths) {
   return snapshots;
 }
 
+function collectProjectDocs(editedPaths) {
+  const DOC_NAMES = ['AGENTS.md', 'HANDOFF_MEMORY.md', 'CLAUDE.md', 'SPEC.md'];
+  const homeNorm = resolve(homedir()).toLowerCase();
+  const dirMap = new Map();
+
+  const addDir = (dir) => {
+    if (!dir) return;
+    try {
+      if (!existsSync(dir)) return;
+      const abs = resolve(dir);
+      const norm = abs.toLowerCase();
+      if (norm === homeNorm || dirMap.has(norm)) return;
+      dirMap.set(norm, abs);
+    } catch {}
+  };
+
+  // Prioritize detected git/project roots first
+  const seedDirs = [];
+  for (const p of editedPaths || []) {
+    const d = dirname(p);
+    if (d && existsSync(d)) seedDirs.push(d);
+  }
+  if (process.cwd() && existsSync(process.cwd()) && resolve(process.cwd()).toLowerCase() !== homeNorm) {
+    seedDirs.push(process.cwd());
+  }
+
+  for (const dir of seedDirs) {
+    const root = runGit(dir, ['rev-parse', '--show-toplevel']);
+    if (root) addDir(root);
+  }
+
+  // Walk parent directories of edited files (stop at home directory or filesystem root)
+  for (const p of editedPaths || []) {
+    let cur = dirname(p);
+    for (let depth = 0; depth < 6 && cur; depth++) {
+      const abs = resolve(cur);
+      const norm = abs.toLowerCase();
+      if (norm === homeNorm) break;
+      addDir(abs);
+      const parent = dirname(abs);
+      if (!parent || parent === abs) break;
+      cur = parent;
+    }
+  }
+
+  if (process.cwd() && resolve(process.cwd()).toLowerCase() !== homeNorm) {
+    addDir(process.cwd());
+  }
+
+  const seenFiles = new Set();
+  const found = [];
+  for (const dir of dirMap.values()) {
+    for (const name of DOC_NAMES) {
+      const full = join(dir, name);
+      try {
+        if (!existsSync(full) || !statSync(full).isFile()) continue;
+        const abs = resolve(full);
+        const norm = abs.toLowerCase();
+        if (seenFiles.has(norm)) continue;
+        seenFiles.add(norm);
+        found.push(abs);
+        if (found.length >= 6) return found;
+      } catch {}
+    }
+  }
+
+  return found;
+}
+
+function extractMarkdownSection(md, headingRegex) {
+  const lines = String(md || '').split(/\r?\n/);
+  let start = -1;
+  for (let i = 0; i < lines.length; i++) {
+    if (headingRegex.test(lines[i])) {
+      start = i + 1;
+      break;
+    }
+  }
+  if (start === -1) return '';
+  const body = [];
+  for (let i = start; i < lines.length; i++) {
+    if (/^##\s+/.test(lines[i])) break;
+    body.push(lines[i]);
+  }
+  return body.join('\n').trim();
+}
+
+function extractCarriedInvariants(handoffChain, currentBriefText) {
+  const cur = String(currentBriefText || '').trim();
+  if (/^##\s+Persistent Invariants\b/mi.test(cur)) {
+    return '';
+  }
+  if (!Array.isArray(handoffChain) || handoffChain.length === 0) {
+    return '';
+  }
+
+  const capText = (text, maxChars = 2000) => {
+    const trimmed = String(text || '').trim();
+    if (trimmed.length <= maxChars) return trimmed;
+    return `${trimmed.slice(0, maxChars).trimEnd()}\n...(truncated)`;
+  };
+
+  for (let i = handoffChain.length - 1; i >= 0; i--) {
+    const id = handoffChain[i];
+    if (!id) continue;
+    const briefFile = join(APP_DATA, 'brain', id, 'scratch', 'handoff-brief.md');
+    if (!existsSync(briefFile)) continue;
+    let content = '';
+    try {
+      content = readFileSync(briefFile, 'utf-8').trim();
+    } catch {
+      continue;
+    }
+    if (!content || (cur && content === cur)) continue;
+
+    const persistent = extractMarkdownSection(content, /^##\s+Persistent Invariants\b/i);
+    if (persistent) {
+      return capText(persistent, 2000);
+    }
+
+    const constraints = extractMarkdownSection(content, /^##\s+Active User Constraints\b/i);
+    const runtime = extractMarkdownSection(content, /^##\s+Runtime\s*&\s*Dependencies\b/i);
+    if (constraints || runtime) {
+      const parts = [];
+      if (runtime) parts.push(`### Runtime & Dependencies\n${runtime}`);
+      if (constraints) parts.push(`### Active User Constraints\n${constraints}`);
+      return capText(parts.join('\n\n'), 2000);
+    }
+  }
+
+  return '';
+}
+
 function collectBrainArtifacts(convId, briefPath) {
   const brainDir = join(APP_DATA, 'brain', convId);
   if (!existsSync(brainDir)) return [];
@@ -401,6 +534,8 @@ async function main() {
 
   const summary = parseTranscript(convId);
   const gitSnapshots = collectGitSnapshots(summary.rawEditedPaths);
+  const projectDocs = collectProjectDocs(summary.rawEditedPaths);
+  const carriedInvariants = extractCarriedInvariants(summary.handoffChain, semanticBrief);
   const brainArtifacts = collectBrainArtifacts(convId, briefPath);
 
   const targetModel = summary.lastModel || 'flash';
@@ -440,6 +575,12 @@ async function main() {
   }
   if (semanticBrief) {
     promptLines.push('', '## Semantic Handoff Brief (Decisions, Constraints & Next Steps)', semanticBrief);
+  }
+  if (carriedInvariants) {
+    promptLines.push('', '## Persistent Invariants (Carried Forward Verbatim)', carriedInvariants);
+  }
+  if (projectDocs.length > 0) {
+    promptLines.push('', '## Project Memory & Anchor Docs (Read Before Editing)', ...projectDocs.map((p) => `- ${p}`));
   }
   if (extraNote) promptLines.push('', `- Additional handoff note: ${extraNote}`);
 
@@ -503,6 +644,8 @@ async function main() {
       recentUserTurnsCount: summary.recentUserTurns.length,
       hasAssistantConclusion: Boolean(summary.lastAssistantConclusion),
       hasSemanticBrief: Boolean(semanticBrief),
+      projectDocsCount: projectDocs.length,
+      hasCarriedInvariants: Boolean(carriedInvariants),
       hasSteps: Boolean(summary.lastSteps?.length),
       hasFocus: Boolean(summary.lastFocus),
       gitReposCount: gitSnapshots.length,
@@ -579,6 +722,8 @@ async function main() {
     projectId: projectId || 'outside-of-project',
     archivedOld: Boolean(archiveOld),
     copiedArtifactsCount: copiedArtifacts.length,
+    projectDocsCount: projectDocs.length,
+    hasCarriedInvariants: Boolean(carriedInvariants),
     historyRecorded,
     oldAnnotations: updatedOld.annotations || {},
   }, null, 2));
