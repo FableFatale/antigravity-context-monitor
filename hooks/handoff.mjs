@@ -420,6 +420,10 @@ function writeHandoffSummaryArtifact(targetConvId, info) {
     if (info.semanticBrief) {
       lines.push('', '---', '', info.semanticBrief);
     }
+    if (info.lastAssistantConclusion) {
+      const lineTag = info.lastAssistantLine ? ` (Transcript L${info.lastAssistantLine})` : '';
+      lines.push('', `## Last Substantive Assistant Reply${lineTag}`, '', info.lastAssistantConclusion);
+    }
     if (info.carriedInvariants) {
       lines.push('', '## Persistent Invariants (Carried Forward Verbatim)', '', info.carriedInvariants);
     }
@@ -459,6 +463,10 @@ function parseTranscript(convId) {
   let lastFocus = '';
   let lastSteps = null;
   let lastAssistantConclusion = '';
+  let lastAssistantLine = 0;
+  let lastAssistantOrigChars = 0;
+  let lastAssistantTruncated = false;
+  const MAX_ASSISTANT_REPLY_CHARS = 3500;
   const handoffChain = [];
   const recentUserTurns = [];
   const editedFiles = new Map();
@@ -534,7 +542,22 @@ function parseTranscript(convId) {
         lastTokens = (o.input_tokens || 0) + (o.cache_read_tokens || 0);
       }
       if (typeof o.content === 'string' && o.content.trim()) {
-        lastAssistantConclusion = o.content.trim().replace(/\r?\n{2,}/g, '\n').slice(0, 480);
+        const normalized = o.content.trim().replace(/\r?\n{3,}/g, '\n\n');
+        // Keep the latest substantive reply; do not let a tiny acknowledgment overwrite a rich proposal list
+        if (normalized.length >= 120 || !lastAssistantConclusion || lastAssistantOrigChars < 200) {
+          lastAssistantLine = lineIdx + 1;
+          lastAssistantOrigChars = normalized.length;
+          if (normalized.length <= MAX_ASSISTANT_REPLY_CHARS) {
+            lastAssistantConclusion = normalized;
+            lastAssistantTruncated = false;
+          } else {
+            let cut = normalized.slice(0, MAX_ASSISTANT_REPLY_CHARS);
+            const lastNl = cut.lastIndexOf('\n');
+            if (lastNl > MAX_ASSISTANT_REPLY_CHARS * 0.6) cut = cut.slice(0, lastNl);
+            lastAssistantConclusion = `${cut}\n...[truncated at ${cut.length}/${normalized.length} chars; read line ${lineIdx + 1} of ${logPath} for full text]`;
+            lastAssistantTruncated = true;
+          }
+        }
       }
     }
 
@@ -605,6 +628,9 @@ function parseTranscript(convId) {
     handoffChain,
     recentUserTurns: recentUserTurns.slice(-4),
     lastAssistantConclusion,
+    lastAssistantLine,
+    lastAssistantOrigChars,
+    lastAssistantTruncated,
     lastFocus,
     lastSteps,
     rawEditedPaths,
@@ -687,14 +713,15 @@ async function main() {
       ...summary.recentUserTurns.map((t, i) => `  ${i + 1}. ${t}`)
     );
   }
-  if (summary.lastAssistantConclusion) {
-    promptLines.push(`- Last assistant conclusion: ${summary.lastAssistantConclusion}`);
-  }
   if (summary.confirmedDecisions.length > 0) {
     promptLines.push(
       `- Confirmed user decisions (${summary.confirmedDecisions.length}):`,
       ...summary.confirmedDecisions.map((d) => `  - ${d}`)
     );
+  }
+  if (summary.lastAssistantConclusion) {
+    const lineTag = summary.lastAssistantLine ? ` (Source Transcript L${summary.lastAssistantLine})` : '';
+    promptLines.push('', `## Last Substantive Assistant Reply${lineTag}`, summary.lastAssistantConclusion);
   }
   if (semanticBrief) {
     promptLines.push('', '## Semantic Handoff Brief (Decisions, Constraints & Next Steps)', semanticBrief);
@@ -743,7 +770,7 @@ async function main() {
 
   promptLines.push(
     '',
-    'IMPORTANT: Re-read any modified/inspected file via read_file before quoting exact line numbers or applying edits. If you need earlier discussion details not in this brief, inspect the source transcript path above.',
+    'IMPORTANT: Re-read any modified/inspected file via read_file before quoting exact line numbers or applying edits. When the user refers to previous suggestions/proposals ("上一轮建议", "all items", etc.), check EVERY item in "## Last Substantive Assistant Reply" (and read the cited transcript line if truncated) rather than relying only on the short brief.',
     'Acknowledge receipt of this handoff briefly and wait for the user to continue.'
   );
 
@@ -766,6 +793,10 @@ async function main() {
       handoffChain: summary.handoffChain,
       recentUserTurnsCount: summary.recentUserTurns.length,
       hasAssistantConclusion: Boolean(summary.lastAssistantConclusion),
+      lastAssistantChars: summary.lastAssistantConclusion.length,
+      lastAssistantOrigChars: summary.lastAssistantOrigChars,
+      lastAssistantTruncated: summary.lastAssistantTruncated,
+      lastAssistantLine: summary.lastAssistantLine,
       hasSemanticBrief: Boolean(semanticBrief),
       briefChars: semanticBrief.length,
       projectDocsCount: projectDocs.length,
@@ -810,6 +841,8 @@ async function main() {
     sourceTranscriptPath: summary.logPath,
     handoffChain: summary.handoffChain,
     semanticBrief,
+    lastAssistantConclusion: summary.lastAssistantConclusion,
+    lastAssistantLine: summary.lastAssistantLine,
     carriedInvariants,
     projectDocs,
     editedFiles: summary.editedFiles,

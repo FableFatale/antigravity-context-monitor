@@ -695,32 +695,63 @@ function buildOverview(targetId, dayFilter, modelFilter, hourFilter) {
   };
 }
 
+const BENIGN_CACHE_NOTES = new Set(['handoff_cold', 'handoff_ide_warmup', 'below_floor', 'tail_recompute']);
+const EXPECTED_DROP_REASONS = new Set(['thinking_switch', 'model_switch', 'session_resume', 'ttl_expired', 'ssd_ttl_expired']);
+
 function computeThresholdAdvice(events) {
-  const cpWithCtx = events.filter((e) => e.type === 'CHECKPOINT' && e.contextTotal > 50000);
-  const maxObserved = events.reduce((m, e) => Math.max(m, e.contextTotal || 0), 0);
+  const now = Date.now();
+  const recentCutoff = now - 14 * 24 * 60 * 60 * 1000;
+  const recentEvs = events.filter((e) => (e.ts || 0) >= recentCutoff);
+  const activeEvs = recentEvs.length >= 10 ? recentEvs : events;
 
-  const observedCeiling = cpWithCtx.length > 0
-    ? Math.round(cpWithCtx.reduce((s, e) => s + e.contextTotal, 0) / cpWithCtx.length)
-    : Math.max(COMPACT_THRESHOLD, maxObserved);
+  const allCpWithCtx = events.filter((e) => e.type === 'CHECKPOINT' && e.contextTotal > 50000);
+  const recentCpWithCtx = activeEvs.filter((e) => e.type === 'CHECKPOINT' && e.contextTotal > 50000);
+  const cpWithCtx = recentCpWithCtx.length >= 3 ? recentCpWithCtx : allCpWithCtx;
+  const maxObserved = activeEvs.reduce((m, e) => Math.max(m, e.contextTotal || 0), 0);
 
-  const nonCpDrops = events.filter((e) => e.cacheDrop && !e.afterCompaction);
+  let observedCeiling;
+  if (cpWithCtx.length >= 4) {
+    // Use P75 so occasional early manual /compact runs do not drag down the true auto-compaction ceiling
+    const sorted = cpWithCtx.map((e) => e.contextTotal).sort((a, b) => a - b);
+    const p75Idx = Math.min(sorted.length - 1, Math.floor((sorted.length - 1) * 0.75));
+    observedCeiling = Math.round(sorted[p75Idx]);
+  } else if (cpWithCtx.length > 0) {
+    observedCeiling = Math.round(cpWithCtx.reduce((s, e) => s + e.contextTotal, 0) / cpWithCtx.length);
+  } else {
+    observedCeiling = Math.max(COMPACT_THRESHOLD, maxObserved);
+  }
+
+  const nonCpDrops = activeEvs.filter((e) => e.cacheDrop && !e.afterCompaction);
+  const unexpectedDrops = nonCpDrops.filter(
+    (e) => !BENIGN_CACHE_NOTES.has(e.cacheNote || '') && !EXPECTED_DROP_REASONS.has(e.dropReason || '')
+  );
+  const activeLlmSteps = activeEvs.filter((e) => e.type !== 'CHECKPOINT' && !e.isError).length;
+  const unexpectedDropRate = activeLlmSteps > 0 ? unexpectedDrops.length / activeLlmSteps : 0;
+
   const avgDropRewarm = nonCpDrops.length > 0
     ? Math.round(nonCpDrops.reduce((s, e) => s + e.input, 0) / nonCpDrops.length)
+    : 0;
+  const avgUnexpectedRewarm = unexpectedDrops.length > 0
+    ? Math.round(unexpectedDrops.reduce((s, e) => s + e.input, 0) / unexpectedDrops.length)
     : 0;
   const highCtxDrops = nonCpDrops.filter((e) => (e.input + e.cacheRead) >= 120000 || e.input >= 80000);
   const highDropShare = nonCpDrops.length > 0
     ? Math.round((highCtxDrops.length / nonCpDrops.length) * 100)
     : 0;
 
-  const normalSteps = events.filter((e) => !e.isError && !e.cacheDrop && e.input > 0 && e.input < 30000);
+  const normalSteps = activeEvs.filter((e) => !e.isError && !e.cacheDrop && e.input > 0 && e.input < 30000);
   const avgStepNewInput = normalSteps.length > 0
     ? Math.round(normalSteps.reduce((s, e) => s + e.input, 0) / normalSteps.length)
     : 3500;
 
-  // Sweet spot: ~72%-78% of ceiling, tightened if drop rewarm cost is high
-  let ratio = 0.76;
-  if (avgDropRewarm >= 60000 || nonCpDrops.length >= 20) ratio = 0.72;
-  if (avgDropRewarm >= 100000) ratio = 0.68;
+  // Sweet spot: ~70%-78% of ceiling, tightened only by recent unexpected mid-session cache drops
+  let ratio = 0.78;
+  if (unexpectedDrops.length >= 5 && (unexpectedDropRate >= 0.03 || avgUnexpectedRewarm >= 80000)) {
+    ratio = 0.74;
+  }
+  if (unexpectedDrops.length >= 5 && (unexpectedDropRate >= 0.06 || avgUnexpectedRewarm >= 120000)) {
+    ratio = 0.70;
+  }
 
   const rawRec = Math.max(120000, Math.min(observedCeiling - 30000, observedCeiling * ratio));
   const recommendedCompact = Math.round(rawRec / 10000) * 10000;
@@ -733,9 +764,11 @@ function computeThresholdAdvice(events) {
     maxObserved,
     cpSampleCount: cpWithCtx.length,
     nonCpDropCount: nonCpDrops.length,
+    unexpectedDropCount: unexpectedDrops.length,
     avgDropRewarm,
     highDropShare,
     avgStepNewInput,
+    windowDays: recentEvs.length >= 10 ? 14 : 0,
   };
 }
 
