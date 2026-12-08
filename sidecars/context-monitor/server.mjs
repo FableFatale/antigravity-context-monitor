@@ -18,8 +18,9 @@ const APP_DATA = process.env.ANTIGRAVITY_APP_DATA_DIR || join(homedir(), '.gemin
 const BRAIN_DIR = join(APP_DATA, 'brain');
 const CONV_DB_DIR = join(APP_DATA, 'conversations');
 const PLUGIN_DATA_DIR = join(APP_DATA, 'plugin_data', 'context-monitor');
+const HANDOFF_AUDIT_PATH = join(PLUGIN_DATA_DIR, 'handoff-audit.jsonl');
 const PARSE_CACHE_PATH = join(PLUGIN_DATA_DIR, 'transcript-cache-v1.json');
-const PARSE_CACHE_VERSION = 1;
+const PARSE_CACHE_VERSION = 2;
 const ID_RE = /^[0-9a-f-]{8,}$/i;
 const COMPACT_THRESHOLD = 256000;
 const MODEL_RE = /\b((?:gemini-(?:\d|pro|flash|ultra|exp)|claude-|gpt-|o[134]-)[a-z0-9._-]+)\b/gi;
@@ -227,6 +228,30 @@ function getTranscriptPath(id) {
   return existsSync(p) ? p : null;
 }
 
+function parseModelCacheProfile(modelName) {
+  const raw = String(modelName || '').trim();
+  const lower = raw.toLowerCase();
+  const isGemini4 = /\bgemini[\s-]*4\b/i.test(raw);
+  const isGemini3 = /\bgemini[\s-]*3(?:\.\d+)?\b/i.test(raw);
+  const isGemini25 = /\bgemini[\s-]*2\.5\b/i.test(raw);
+  const minFloor = (isGemini4 || isGemini3) ? 4096 : (isGemini25 ? 2048 : 4096);
+  const discountPct = isGemini4 ? 95 : ((isGemini3 || isGemini25) ? 90 : 75);
+  let family = raw;
+  let thinking = '';
+  const parenMatch = raw.match(/^(.*?)\s*\((Low|Medium|High|Minimal|Max|Thinking)\)\s*$/i);
+  if (parenMatch) {
+    family = parenMatch[1].trim();
+    thinking = parenMatch[2].trim();
+  } else {
+    const dashMatch = lower.match(/^(.*?)-(low|medium|high|minimal|max)$/);
+    if (dashMatch) {
+      family = dashMatch[1].trim();
+      thinking = dashMatch[2].trim();
+    }
+  }
+  return { family: family.toLowerCase(), thinking: thinking.toLowerCase(), isGemini4, isGemini3, isGemini25, minFloor, discountPct };
+}
+
 function parseConversation(id) {
   const tPath = getTranscriptPath(id);
   if (!tPath) return null;
@@ -248,6 +273,8 @@ function parseConversation(id) {
   let sawCheckpointSinceLastToken = false;
   let sawErrorSinceLastToken = false;
   let sawSettingsChangeSinceLastToken = false;
+  let isAutoHandoffConv = false;
+  let tokenStepCount = 0;
   let lastTokenEvent = null;
   const runningTaskIds = new Set();
 
@@ -294,6 +321,9 @@ function parseConversation(id) {
       }
     }
     if (!title && obj.type === 'USER_INPUT' && typeof obj.content === 'string') {
+      if (obj.content.includes('[Auto-Handoff Summary from conversation')) {
+        isAutoHandoffConv = true;
+      }
       const clean = obj.content.replace(/<[^>]+>/g, '').replace(/\s+/g, ' ').trim();
       if (clean) title = clean.slice(0, 48);
     }
@@ -321,10 +351,13 @@ function parseConversation(id) {
     let cacheDrop = false;
     let afterCompaction = false;
     let dropReason = '';
+    let cacheNote = '';
     let dropGapSec = null;
     let dropPrevModel = '';
     const resolvedStepModel = stepModel || currentModel || '';
+    const currProf = parseModelCacheProfile(resolvedStepModel);
     if (hasTokens && !isCheckpoint) {
+      tokenStepCount++;
       afterCompaction = sawCheckpointSinceLastToken;
       if (!afterCompaction && lastTokenEvent && lastTokenEvent.cacheRead > 10000 && cacheRead < lastTokenEvent.cacheRead * 0.5) {
         cacheDrop = true;
@@ -332,10 +365,13 @@ function parseConversation(id) {
           ? Math.max(0, Math.round((ts - lastTokenEvent.ts) / 1000))
           : null;
         if (lastTokenEvent.model && resolvedStepModel && lastTokenEvent.model !== resolvedStepModel) {
-          dropReason = 'model_switch';
+          const prevProf = parseModelCacheProfile(lastTokenEvent.model);
+          dropReason = (prevProf.family && prevProf.family === currProf.family) ? 'thinking_switch' : 'model_switch';
           dropPrevModel = lastTokenEvent.model;
         } else if (sawSettingsChangeSinceLastToken) {
           dropReason = 'settings_change';
+        } else if (dropGapSec !== null && dropGapSec >= 43200 && currProf.isGemini4) {
+          dropReason = 'ssd_ttl_expired';
         } else if (dropGapSec !== null && dropGapSec >= 180) {
           dropReason = 'idle_ttl';
         } else if (sawErrorSinceLastToken) {
@@ -345,11 +381,24 @@ function parseConversation(id) {
         } else {
           dropReason = 'unknown';
         }
+      } else if (!afterCompaction) {
+        if (isAutoHandoffConv && cacheRead === 0 && tokenStepCount <= 2) {
+          cacheNote = tokenStepCount === 1
+            ? 'handoff_cold'
+            : (sawSettingsChangeSinceLastToken ? 'handoff_ide_warmup' : '');
+        } else if (cacheRead === 0 && contextTotal > 0 && contextTotal < currProf.minFloor) {
+          cacheNote = 'below_floor';
+        } else if (currProf.isGemini4 && lastTokenEvent && cacheRead > 0) {
+          const snapDelta = (lastTokenEvent.contextTotal || 0) - cacheRead;
+          if (snapDelta >= 1950 && snapDelta <= 2150) {
+            cacheNote = 'tail_recompute';
+          }
+        }
       }
       sawCheckpointSinceLastToken = false;
       sawErrorSinceLastToken = false;
       sawSettingsChangeSinceLastToken = false;
-      lastTokenEvent = { cacheRead, input, ts, model: resolvedStepModel };
+      lastTokenEvent = { cacheRead, input, contextTotal, ts, model: resolvedStepModel };
     }
 
     let detail = '';
@@ -383,6 +432,8 @@ function parseConversation(id) {
       hitRate: Number(hitRate.toFixed(1)),
       cacheDrop,
       dropReason,
+      cacheNote,
+      cacheDiscountPct: currProf.discountPct,
       dropGapSec,
       dropPrevModel,
       afterCompaction,
@@ -1909,6 +1960,48 @@ async function evaluateAutoCompact(forceTest = false) {
   }
 }
 
+let handoffAuditCache = { mtimeMs: 0, size: 0, items: [] };
+function readHandoffAuditHistory(limit = 12) {
+  try {
+    if (!existsSync(HANDOFF_AUDIT_PATH)) return [];
+    const st = statSync(HANDOFF_AUDIT_PATH);
+    if (st.mtimeMs === handoffAuditCache.mtimeMs && st.size === handoffAuditCache.size) {
+      return handoffAuditCache.items.slice(0, limit);
+    }
+    const raw = readFileSync(HANDOFF_AUDIT_PATH, 'utf-8');
+    const items = [];
+    for (const line of raw.split('\n')) {
+      const t = line.trim();
+      if (!t) continue;
+      try {
+        const r = JSON.parse(t);
+        const tsNum = typeof r.ts === 'number' ? r.ts : Date.parse(r.ts || '');
+        items.push({
+          ts: Number.isFinite(tsNum) ? tsNum : 0,
+          title: String(r.title || '').slice(0, 60) || String(r.sourceConvId || '').slice(0, 8),
+          hopCount: Number(r.hopCount) || 1,
+          sourceConvId: String(r.sourceConvId || ''),
+          newConvId: String(r.newConvId || ''),
+          model: String(r.model || ''),
+          sourceTokens: Number(r.sourceTokens) || 0,
+          briefChars: Number(r.briefChars) || 0,
+          promptChars: Number(r.promptChars) || 0,
+          handoffSummaryArtifact: Boolean(r.handoffSummaryArtifact),
+          recentErrorsCount: Number(r.recentErrorsCount) || 0,
+          runtimeModuleErrCount: Number(r.runtimeModuleErrCount) || 0,
+          projectDocsCount: Number(r.projectDocsCount) || 0,
+          copiedArtifactsCount: Number(r.copiedArtifactsCount) || 0,
+        });
+      } catch {}
+    }
+    items.reverse();
+    handoffAuditCache = { mtimeMs: st.mtimeMs, size: st.size, items };
+    return items.slice(0, limit);
+  } catch {
+    return [];
+  }
+}
+
 function getAutoCompactStatus() {
   syncAutoCompactConfigFromDisk();
   const target = getLatestActiveWatermark();
@@ -1937,6 +2030,7 @@ function getAutoCompactStatus() {
     cooldownLeftSec,
     snoozeLeftSec,
     activeTarget: target,
+    handoffAudit: readHandoffAuditHistory(12),
     needsManualAlert: overThreshold,
     showToastPrompt: Boolean(overThreshold && !target?.agentBusy && snoozeLeftSec === 0 && autoCompactConfig.mode === 'toast_confirm'),
   };

@@ -714,6 +714,7 @@
   .badge-drop-reason.dr-model { background: #eef2ff; color: #4338ca; border: 1px solid #c7d2fe; }
   .badge-drop-reason.dr-short { background: #fff1f2; color: #be123c; border: 1px solid #fecdd3; }
   .badge-drop-reason.dr-err { background: #fef2f2; color: #b91c1c; border: 1px solid #fecaca; }
+  .badge-drop-reason.dr-note { background: #f8fafc; color: #64748b; border: 1px solid #e2e8f0; }
   .badge-err { background: #fee2e2; color: #b91c1c; padding: 2px 6px; border-radius: 5px; font-size: 11px; font-weight: 600; }
 
   .logs-pager {
@@ -1493,6 +1494,9 @@
 
     <!-- Recent Trigger History -->
     <div class="drawer-section" id="acHistoryBox" style="display:none"></div>
+
+    <!-- Handoff Audit History (handoff-audit.jsonl) -->
+    <div class="drawer-section" id="handoffAuditBox" style="display:none"></div>
   </div>
 
   <div class="drawer-foot">
@@ -1700,6 +1704,10 @@ const I18N = {
     toastBodyLive: (title, cur, th) => `Session <b>${title}</b> reached <b>${cur}</b> / <b>${th}</b>. Send <code>/compact</code> now?`,
     toastBodyTest: (th) => `Preview: This toast appears when occupancy reaches <b>${th}</b>.`,
     histTitle: 'Recent Triggers',
+    handoffAuditTitle: 'Handoff Audit History',
+    handoffAuditErrOk: '0 err',
+    handoffAuditErrWarn: (n) => `${n} err`,
+    handoffAuditArtifact: 'summary.md',
     tagTest: '[Test]',
     tagConfirm: '[Confirm]',
     tagAuto: '[Auto]',
@@ -1726,11 +1734,25 @@ const I18N = {
     evCp: 'CHECKPOINT',
     evDrop: 'Cache Drop',
     dropReasonIdle: (gap) => `Idle ${gap}`,
+    dropReasonSsdExpired: (gap) => `SSD 12h+ ${gap}`,
     dropReasonModel: 'Model Switch',
+    dropReasonThinking: 'Thinking Level',
     dropReasonSettings: 'Settings',
     dropReasonError: 'Post-Error',
     dropReasonShortHigh: (gap) => `Short ${gap} · High Ctx`,
     dropReasonShort: (gap) => `Short ${gap}`,
+    dropTipThinking: 'Gemini 4 thinking_level sits at Step 1; changing it busts 100% of the prefix cache',
+    dropTipIdle: 'Opportunistic RAM/SSD cache eviction during idle gap (capacity/routing)',
+    dropTipSsd: 'Exceeded Gemini 4 12h encrypted SSD durable cache window',
+    dropTipShort: 'Prefix mutation (tools/system_instruction) or backend routing eviction',
+    cacheNoteTail: '2K Tail',
+    cacheNoteFloor: '<4K Floor',
+    cacheNoteHandoffCold: 'Handoff Init',
+    cacheNoteHandoffWarmup: 'IDE Warmup',
+    noteTipTail: 'Gemini 4 trailing 2,050-token window: short follow-up (<2,050 new tokens) snaps back and recomputes last 2,050 tokens',
+    noteTipFloor: 'Input below minimum implicit cache floor (4,096 tokens on Gemini 3/4, 2,048 on 2.5)',
+    noteTipHandoffCold: 'New handoff session Turn 1 cold start (new Conversation ID in system prompt)',
+    noteTipHandoffWarmup: 'First IDE turn after headless handoff rebuilt prefix (Model Selection / IDE tools); next turns hit 90%+ cache',
     evNormal: 'Normal',
     toastSaved: 'Settings saved',
     toastTriggered: '✅ Sent /compact and compaction started',
@@ -1956,6 +1978,10 @@ const I18N = {
     toastBodyLive: (title, cur, th) => `会话 <b>${title}</b> 当前占用 <b>${cur}</b> 已达阈值 <b>${th}</b>，是否立即发送 <code>/compact</code>？`,
     toastBodyTest: (th) => `预览模式：到达阈值 <b>${th}</b> 后将弹出此 Toast，点击「确定压缩」立即压缩。`,
     histTitle: '最近触发记录',
+    handoffAuditTitle: '接力审计历史',
+    handoffAuditErrOk: '0 报错',
+    handoffAuditErrWarn: (n) => `${n} 报错`,
+    handoffAuditArtifact: 'summary.md',
     tagTest: '[测试]',
     tagConfirm: '[确认]',
     tagAuto: '[自动]',
@@ -1982,11 +2008,25 @@ const I18N = {
     evCp: 'CHECKPOINT 压缩',
     evDrop: '缓存骤降',
     dropReasonIdle: (gap) => `闲置 ${gap}`,
+    dropReasonSsdExpired: (gap) => `SSD 过期 ${gap}`,
     dropReasonModel: '切模型',
+    dropReasonThinking: '切思考档',
     dropReasonSettings: '设置变更',
     dropReasonError: '报错后',
     dropReasonShortHigh: (gap) => `短间隔 ${gap} · 高占用`,
     dropReasonShort: (gap) => `短间隔 ${gap}`,
+    dropTipThinking: 'Gemini 4 的 thinking_level 排在前缀第 1 位，中途切换会击穿 100% 缓存',
+    dropTipIdle: '闲置期间触发容量/路由机会性驱逐（RAM 最长 24h / Gemini 4 SSD 最长 12h）',
+    dropTipSsd: '已超过 Gemini 4 加密 SSD 持久缓存 12 小时窗口',
+    dropTipShort: '短间隔缓存失效：多为工具列表/系统提示词前缀变更或服务端路由切换',
+    cacheNoteTail: '2K 尾窗',
+    cacheNoteFloor: '<4K 门槛',
+    cacheNoteHandoffCold: '接力首轮',
+    cacheNoteHandoffWarmup: 'IDE 重建',
+    noteTipTail: 'Gemini 4 尾部 2,050 令牌重算窗口：本轮新增不足 2,050 令牌，自动回退重算上轮末尾 2,050 令牌（属正常机制）',
+    noteTipFloor: '输入低于隐式缓存最低门槛（Gemini 3/4 为 4,096，Gemini 2.5 为 2,048）',
+    noteTipHandoffCold: '接力新会话第 1 轮冷启动（系统提示词含全新会话 ID）',
+    noteTipHandoffWarmup: '无头接力后首次 IDE 交互重建基线前缀（模型选择/工具环境对齐），下一轮起即恢复 90%+ 命中',
     evNormal: '正常',
     toastSaved: '设置已保存',
     toastTriggered: '✅ 已成功向聊天框发送 /compact 并触发压缩',
@@ -2212,6 +2252,10 @@ const I18N = {
     toastBodyLive: (title, cur, th) => `セッション <b>${title}</b> の使用量 <b>${cur}</b> がしきい値 <b>${th}</b> に達しました。今すぐ <code>/compact</code> を送信しますか？`,
     toastBodyTest: (th) => `プレビュー：使用量が <b>${th}</b> に達するとこのトーストが表示されます。`,
     histTitle: '最近のトリガー履歴',
+    handoffAuditTitle: '引継ぎ監査履歴',
+    handoffAuditErrOk: '0 エラー',
+    handoffAuditErrWarn: (n) => `${n} エラー`,
+    handoffAuditArtifact: 'summary.md',
     tagTest: '[テスト]',
     tagConfirm: '[確認]',
     tagAuto: '[自動]',
@@ -2238,11 +2282,25 @@ const I18N = {
     evCp: 'CHECKPOINT 圧縮',
     evDrop: 'キャッシュ急落',
     dropReasonIdle: (gap) => `待機 ${gap}`,
+    dropReasonSsdExpired: (gap) => `SSD 期限 ${gap}`,
     dropReasonModel: 'モデル切替',
+    dropReasonThinking: '思考レベル',
     dropReasonSettings: '設定変更',
     dropReasonError: 'エラー後',
     dropReasonShortHigh: (gap) => `短間隔 ${gap} · 高占有`,
     dropReasonShort: (gap) => `短間隔 ${gap}`,
+    dropTipThinking: 'Gemini 4 の thinking_level は先頭に配置されるため、変更するとキャッシュが 100% 破棄されます',
+    dropTipIdle: '待機中の容量・ルーティングによるキャッシュ退避（RAM 最大 24h / Gemini 4 SSD 最大 12h）',
+    dropTipSsd: 'Gemini 4 の暗号化 SSD キャッシュ保持上限（12 時間）を超過',
+    dropTipShort: 'ツール/システムプロンプト変更またはルーティング切替による短間隔失効',
+    cacheNoteTail: '2K 末尾',
+    cacheNoteFloor: '<4K 下限',
+    cacheNoteHandoffCold: '引継初回',
+    cacheNoteHandoffWarmup: 'IDE 再構築',
+    noteTipTail: 'Gemini 4 の末尾 2,050 トークン再計算仕様（追加 <2,050 の短い追問で発生・正常動作）',
+    noteTipFloor: '暗黙キャッシュ最小トークン未満（Gemini 3/4 は 4,096、2.5 は 2,048）',
+    noteTipHandoffCold: '引継ぎ新セッション 1 ターン目のコールドスタート',
+    noteTipHandoffWarmup: 'IDE 初回送信でプレフィックス再構築（次ターンから 90%+ ヒット）',
     evNormal: '通常',
     toastSaved: '設定を保存しました',
     toastTriggered: '✅ /compact を送信し圧縮を開始しました',
@@ -2468,6 +2526,10 @@ const I18N = {
     toastBodyLive: (title, cur, th) => `La session <b>${title}</b> a atteint <b>${cur}</b> / <b>${th}</b>. Envoyer <code>/compact</code> ?`,
     toastBodyTest: (th) => `Aperçu : cette notification apparaît lorsque l'occupation atteint <b>${th}</b>.`,
     histTitle: 'Déclenchements récents',
+    handoffAuditTitle: 'Audit de relais',
+    handoffAuditErrOk: '0 err.',
+    handoffAuditErrWarn: (n) => `${n} err.`,
+    handoffAuditArtifact: 'summary.md',
     tagTest: '[Test]',
     tagConfirm: '[Confirmé]',
     tagAuto: '[Auto]',
@@ -2494,11 +2556,25 @@ const I18N = {
     evCp: 'CHECKPOINT',
     evDrop: 'Chute cache',
     dropReasonIdle: (gap) => `Inactif ${gap}`,
+    dropReasonSsdExpired: (gap) => `SSD 12h+ ${gap}`,
     dropReasonModel: 'Chgt modèle',
+    dropReasonThinking: 'Niveau réflexion',
     dropReasonSettings: 'Paramètres',
     dropReasonError: 'Post-erreur',
     dropReasonShortHigh: (gap) => `Court ${gap} · Haut`,
     dropReasonShort: (gap) => `Court ${gap}`,
+    dropTipThinking: 'thinking_level est en position 1 sur Gemini 4 ; le changer invalide 100 % du cache',
+    dropTipIdle: 'Éviction opportuniste RAM/SSD pendant inactivité (capacité/routage)',
+    dropTipSsd: 'Fenêtre de cache SSD chiffré Gemini 4 (12 h) dépassée',
+    dropTipShort: 'Modification du préfixe (outils/system_instruction) ou éviction de routage',
+    cacheNoteTail: 'Fenêtre 2K',
+    cacheNoteFloor: '<4K seuil',
+    cacheNoteHandoffCold: 'Init relais',
+    cacheNoteHandoffWarmup: 'Préch. IDE',
+    noteTipTail: 'Fenêtre finale de 2 050 jetons Gemini 4 : suivi court (<2 050) recalcule les 2 050 derniers jetons',
+    noteTipFloor: 'Entrée sous le seuil minimal du cache implicite (4 096 sur Gemini 3/4, 2 048 sur 2.5)',
+    noteTipHandoffCold: 'Démarrage à froid du 1er tour après relais (nouvel ID de conversation)',
+    noteTipHandoffWarmup: '1er tour IDE après relais reconstruit le préfixe ; tours suivants à 90 %+',
     evNormal: 'Normal',
     toastSaved: 'Paramètres enregistrés',
     toastTriggered: '✅ /compact envoyé et compression lancée',
@@ -2724,6 +2800,10 @@ const I18N = {
     toastBodyLive: (title, cur, th) => `Sitzung <b>${title}</b> hat <b>${cur}</b> / <b>${th}</b> erreicht. Jetzt <code>/compact</code> senden?`,
     toastBodyTest: (th) => `Vorschau: Dieser Toast erscheint bei Erreichen von <b>${th}</b>.`,
     histTitle: 'Letzte Auslösungen',
+    handoffAuditTitle: 'Übergabe-Audit',
+    handoffAuditErrOk: '0 Fehler',
+    handoffAuditErrWarn: (n) => `${n} Fehler`,
+    handoffAuditArtifact: 'summary.md',
     tagTest: '[Test]',
     tagConfirm: '[Bestätigt]',
     tagAuto: '[Auto]',
@@ -2750,11 +2830,25 @@ const I18N = {
     evCp: 'CHECKPOINT',
     evDrop: 'Cache-Einbruch',
     dropReasonIdle: (gap) => `Inaktiv ${gap}`,
+    dropReasonSsdExpired: (gap) => `SSD 12h+ ${gap}`,
     dropReasonModel: 'Modellwechsel',
+    dropReasonThinking: 'Denkstufe',
     dropReasonSettings: 'Einstellungen',
     dropReasonError: 'Nach Fehler',
     dropReasonShortHigh: (gap) => `Kurz ${gap} · Hoch`,
     dropReasonShort: (gap) => `Kurz ${gap}`,
+    dropTipThinking: 'thinking_level steht bei Gemini 4 an Position 1; Änderung verwirft 100 % des Cache',
+    dropTipIdle: 'Opportunistische RAM/SSD-Verdrängung bei Inaktivität (Kapazität/Routing)',
+    dropTipSsd: 'Gemini 4 12h-Fenster für verschlüsselten SSD-Cache überschritten',
+    dropTipShort: 'Präfix-Änderung (Tools/system_instruction) oder Routing-Verdrängung',
+    cacheNoteTail: '2K-Ende',
+    cacheNoteFloor: '<4K Limit',
+    cacheNoteHandoffCold: 'Übergabe-Start',
+    cacheNoteHandoffWarmup: 'IDE-Aufbau',
+    noteTipTail: 'Gemini 4 2.050-Token-Endfenster: kurze Folgefrage (<2.050) berechnet letzte 2.050 Token neu',
+    noteTipFloor: 'Eingabe unter Mindest-Cache-Schwelle (4.096 bei Gemini 3/4, 2.048 bei 2.5)',
+    noteTipHandoffCold: 'Kaltstart im 1. Zug nach Übergabe (neue Konversations-ID)',
+    noteTipHandoffWarmup: 'Erster IDE-Zug nach Übergabe baut Präfix neu auf; Folgezüge treffen 90 %+',
     evNormal: 'Normal',
     toastSaved: 'Einstellungen gespeichert',
     toastTriggered: '✅ /compact gesendet und Komprimierung gestartet',
@@ -3583,6 +3677,42 @@ function renderAutoCompact(d) {
   } else {
     histBox.style.display = 'none';
   }
+
+  const auditBox = document.getElementById('handoffAuditBox');
+  const audits = Array.isArray(ac.handoffAudit) ? ac.handoffAudit.slice(0, 8) : [];
+  if (auditBox && audits.length > 0) {
+    auditBox.style.display = 'flex';
+    auditBox.innerHTML = `<div class="drawer-sec-head"><span>${escHtml(dict.handoffAuditTitle)}</span><span style="font-size:10.5px;color:var(--subtle)">${audits.length}</span></div>` + audits.map((a) => {
+      const dt = a.ts ? new Date(a.ts).toLocaleTimeString([], { hour12: false, hour: '2-digit', minute: '2-digit' }) : '';
+      const errCnt = (a.recentErrorsCount || 0) + (a.runtimeModuleErrCount || 0);
+      const errColor = errCnt > 0 ? '#d97706' : '#16a34a';
+      const errTxt = errCnt > 0 ? dict.handoffAuditErrWarn(errCnt) : dict.handoffAuditErrOk;
+      const chainTxt = `${(a.sourceConvId || '').slice(0, 8)} → ${(a.newConvId || '').slice(0, 8)}`;
+      const briefK = a.briefChars >= 1000 ? `${(a.briefChars / 1000).toFixed(1)}K` : String(a.briefChars || 0);
+      const promptK = a.promptChars >= 1000 ? `${(a.promptChars / 1000).toFixed(1)}K` : String(a.promptChars || 0);
+      const artBadge = a.handoffSummaryArtifact
+        ? `<span style="padding:1px 5px;border-radius:4px;background:#eef2ff;color:#4338ca;font-size:10px;font-weight:500">${escHtml(dict.handoffAuditArtifact)}</span>`
+        : '';
+      return `<div style="display:flex;flex-direction:column;gap:4px;min-width:0;max-width:100%;padding:7px 9px;border-radius:8px;background:var(--card);border:1px solid var(--border);overflow:hidden">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;min-width:0">
+          <span style="min-width:0;flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:11px;font-weight:500;color:var(--text)" title="${escHtml(a.title)}">${dt} · Hop #${a.hopCount} · ${escHtml(a.title)}</span>
+          <span style="flex-shrink:0;font-size:10.5px;font-weight:600;color:${errColor}">${escHtml(errTxt)}</span>
+        </div>
+        <div style="display:flex;flex-wrap:wrap;align-items:center;gap:6px;font-size:10.5px;color:var(--muted)">
+          <span>${fmtNum(a.sourceTokens)} tok</span>
+          <span>·</span>
+          <span>brief ${briefK}</span>
+          <span>·</span>
+          <span>prompt ${promptK}</span>
+          <span>·</span>
+          <span style="font-family:var(--mono);font-size:10px;color:var(--subtle)">${escHtml(chainTxt)}</span>
+          ${artBadge}
+        </div>
+      </div>`;
+    }).join('');
+  } else if (auditBox) {
+    auditBox.style.display = 'none';
+  }
 }
 
 /* RTK Output Condenser Telemetry & Optional Auto-Install Companion */
@@ -4374,7 +4504,11 @@ function renderTable(d) {
     let label = '';
     let cls = 'dr-idle';
     let tip = '';
-    if (r === 'model_switch') {
+    if (r === 'thinking_switch') {
+      label = dict.dropReasonThinking;
+      cls = 'dr-model';
+      tip = (e.dropPrevModel ? `${e.dropPrevModel} → ${e.model || ''} · ` : '') + dict.dropTipThinking;
+    } else if (r === 'model_switch') {
       label = dict.dropReasonModel;
       cls = 'dr-model';
       tip = e.dropPrevModel ? `${e.dropPrevModel} → ${e.model || ''}` : label;
@@ -4382,10 +4516,14 @@ function renderTable(d) {
       label = dict.dropReasonSettings;
       cls = 'dr-model';
       tip = label;
+    } else if (r === 'ssd_ttl_expired') {
+      label = dict.dropReasonSsdExpired(gap || '12h+');
+      cls = 'dr-idle';
+      tip = (e.dropGapSec !== null ? `${gap} (${e.dropGapSec}s) · ` : '') + dict.dropTipSsd;
     } else if (r === 'idle_ttl') {
       label = dict.dropReasonIdle(gap || '3m+');
       cls = 'dr-idle';
-      tip = e.dropGapSec !== null ? `${e.dropGapSec}s` : label;
+      tip = (e.dropGapSec !== null ? `${gap} (${e.dropGapSec}s) · ` : '') + dict.dropTipIdle;
     } else if (r === 'after_error') {
       label = dict.dropReasonError;
       cls = 'dr-err';
@@ -4393,14 +4531,35 @@ function renderTable(d) {
     } else if (r === 'short_gap_high_ctx') {
       label = dict.dropReasonShortHigh(gap || '<3m');
       cls = 'dr-short';
-      tip = e.dropGapSec !== null ? `${e.dropGapSec}s` : label;
+      tip = (e.dropGapSec !== null ? `${e.dropGapSec}s · ` : '') + dict.dropTipShort;
     } else if (r === 'short_gap') {
       label = dict.dropReasonShort(gap || '<3m');
       cls = 'dr-short';
-      tip = e.dropGapSec !== null ? `${e.dropGapSec}s` : label;
+      tip = (e.dropGapSec !== null ? `${e.dropGapSec}s · ` : '') + dict.dropTipShort;
     }
     if (!label) return '';
     return `<span class="badge-drop-reason ${cls}" title="${escHtml(tip)}">${escHtml(label)}</span>`;
+  };
+  const renderCacheNoteTag = (e) => {
+    const n = e.cacheNote || '';
+    if (!n) return '';
+    let label = '';
+    let tip = '';
+    if (n === 'tail_recompute') {
+      label = dict.cacheNoteTail;
+      tip = dict.noteTipTail;
+    } else if (n === 'below_floor') {
+      label = dict.cacheNoteFloor;
+      tip = dict.noteTipFloor;
+    } else if (n === 'handoff_cold') {
+      label = dict.cacheNoteHandoffCold;
+      tip = dict.noteTipHandoffCold;
+    } else if (n === 'handoff_ide_warmup') {
+      label = dict.cacheNoteHandoffWarmup;
+      tip = dict.noteTipHandoffWarmup;
+    }
+    if (!label) return '';
+    return `<span class="badge-drop-reason dr-note" title="${escHtml(tip)}">${escHtml(label)}</span>`;
   };
 
   body.innerHTML = pageRows.map((e, idx) => {
@@ -4410,7 +4569,7 @@ function renderTable(d) {
         ? `<span class="badge-cp">${dict.evCp}</span>`
         : (e.cacheDrop && !e.afterCompaction
           ? `<span class="badge-drop">${dict.evDrop}</span>${renderDropReasonTag(e)}`
-          : `<span style="color:var(--subtle)">${escHtml(e.type || dict.evNormal)}</span>`);
+          : `<span style="color:var(--subtle)">${escHtml(e.type || dict.evNormal)}</span>${renderCacheNoteTag(e)}`);
     const hasDetail = Boolean(e.detail);
     const hitColor = e.hitRate < 60 ? 'var(--red)' : e.hitRate < 85 ? 'var(--amber)' : 'var(--green)';
     return `<tr class="${hasDetail ? 'has-detail' : ''}" data-ridx="${idx}">
