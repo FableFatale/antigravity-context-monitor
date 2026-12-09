@@ -80,12 +80,15 @@ function scheduleSaveParseCache() {
 }
 
 const CONV_SVC_TTL_MS = 10000;
+const CONV_DETAIL_TTL_MS = 60000;
 const convServiceCache = {
   available: false,
   inFlight: null,
   checkedAt: 0,
   lastUpdatedAt: 0,
   map: new Map(),
+  detailMap: new Map(),
+  detailInFlight: new Set(),
 };
 
 export async function refreshConvServiceAsync(force = false) {
@@ -103,6 +106,9 @@ export async function refreshConvServiceAsync(force = false) {
   convServiceCache.checkedAt = now;
   convServiceCache.inFlight = (async () => {
     try {
+      // ListConversations omits agent-started subagents by default and returns active interactive
+      // sessions (including Antigravity v2.39.0 forked top-level conversations). Keeping
+      // includeArchived: false avoids timeouts when many archived handoff sessions exist.
       const res = await fetch(`http://${addr}/product.v1.ConversationService/ListConversations`, {
         method: 'POST',
         headers: {
@@ -110,7 +116,7 @@ export async function refreshConvServiceAsync(force = false) {
           'Connect-Protocol-Version': '1',
           'x-antigravity-csrf-token': csrf,
         },
-        body: JSON.stringify({ pageSize: 100, includeArchived: true }),
+        body: JSON.stringify({ pageSize: 100, includeArchived: false }),
         signal: AbortSignal.timeout(6000),
       });
       if (!res.ok) {
@@ -122,12 +128,19 @@ export async function refreshConvServiceAsync(force = false) {
       const nextMap = new Map();
       for (const item of convs) {
         if (!item?.id) continue;
+        const parentId = String(item.metadata?.parentConversationId || '');
+        const rootId = String(item.metadata?.rootConversationId || '');
         nextMap.set(item.id, {
           title: String(item.annotations?.title || '').trim(),
           summary: String(item.state?.summary || '').trim(),
           runState: String(item.state?.runState || ''),
           archived: Boolean(item.annotations?.archived),
-          parentConversationId: String(item.metadata?.parentConversationId || ''),
+          pinned: Boolean(item.annotations?.pinned),
+          interactive: true,
+          parentConversationId: parentId,
+          rootConversationId: rootId,
+          isFork: Boolean(parentId || (rootId && rootId !== item.id)),
+          isSubagent: false,
           updateTime: String(item.state?.updateTime || ''),
         });
       }
@@ -143,6 +156,56 @@ export async function refreshConvServiceAsync(force = false) {
     }
   })();
   return convServiceCache.inFlight;
+}
+
+function probeUnlistedRecentConvsAsync(ids) {
+  const addr = String(process.env.ANTIGRAVITY_LS_ADDRESS || '').trim();
+  const csrf = String(process.env.ANTIGRAVITY_CSRF_TOKEN || '').trim();
+  if (!addr || !csrf || !convServiceCache.available || !Array.isArray(ids)) return;
+  const now = Date.now();
+  for (const id of ids) {
+    if (!id || convServiceCache.map.has(id) || convServiceCache.detailInFlight.has(id)) continue;
+    const prev = convServiceCache.detailMap.get(id);
+    if (prev && (prev.isSubagent || prev.archived || now - prev.fetchedAt < CONV_DETAIL_TTL_MS)) continue;
+    convServiceCache.detailInFlight.add(id);
+    (async () => {
+      try {
+        const res = await fetch(`http://${addr}/product.v1.ConversationService/GetConversation`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'Connect-Protocol-Version': '1',
+            'x-antigravity-csrf-token': csrf,
+          },
+          body: JSON.stringify({ conversationId: id }),
+          signal: AbortSignal.timeout(4000),
+        });
+        if (!res.ok) return;
+        const item = await res.json();
+        if (!item?.id) return;
+        const parentId = String(item.metadata?.parentConversationId || '');
+        const rootId = String(item.metadata?.rootConversationId || '');
+        const archived = Boolean(item.annotations?.archived);
+        convServiceCache.detailMap.set(id, {
+          title: String(item.annotations?.title || '').trim(),
+          summary: String(item.state?.summary || '').trim(),
+          runState: String(item.state?.runState || ''),
+          archived,
+          pinned: Boolean(item.annotations?.pinned),
+          interactive: false,
+          parentConversationId: parentId,
+          rootConversationId: rootId,
+          isFork: false,
+          isSubagent: Boolean(parentId),
+          updateTime: String(item.state?.updateTime || ''),
+          fetchedAt: Date.now(),
+        });
+      } catch {
+      } finally {
+        convServiceCache.detailInFlight.delete(id);
+      }
+    })();
+  }
 }
 
 const TIER_MAP = {
@@ -250,6 +313,36 @@ function parseModelCacheProfile(modelName) {
     }
   }
   return { family: family.toLowerCase(), thinking: thinking.toLowerCase(), isGemini4, isGemini3, isGemini25, minFloor, discountPct };
+}
+
+// Official Gemini Developer API paid-tier standard input pricing (<= 200K prompt tier, USD per 1M tokens)
+// Source: ai.google.dev / blog.google. Non-Gemini models are intentionally left unpriced (priced: false).
+export function estimateModelCacheSavings(modelName, cacheReadTokens) {
+  const tokens = Number(cacheReadTokens) || 0;
+  const raw = String(modelName || '').trim().toLowerCase();
+  let inputPerM = 0;
+  let discountPct = 0;
+  let isGemini4 = false;
+
+  if (/\bgemini[\s-]*4\b/.test(raw)) {
+    isGemini4 = true;
+    discountPct = 95;
+    if (/\b(carbon|argon)\b/.test(raw)) inputPerM = 4.0;
+    else if (/\bneon\b/.test(raw)) inputPerM = 3.0;
+    else if (/\bhydrogen\b/.test(raw)) inputPerM = 1.5;
+  } else if (/\bgemini[\s-]*3(?:\.\d+)?\b/.test(raw)) {
+    discountPct = 90;
+    if (/\bflash\b/.test(raw)) inputPerM = 0.75;
+    else if (/\bpro\b/.test(raw)) inputPerM = 2.0;
+  } else if (/\bgemini[\s-]*2\.5\b/.test(raw)) {
+    discountPct = 90;
+    if (/\bpro\b/.test(raw)) inputPerM = 1.25;
+    else if (/\bflash\b/.test(raw)) inputPerM = 0.3;
+  }
+
+  const priced = inputPerM > 0 && discountPct > 0;
+  const savedUsd = priced && tokens > 0 ? (tokens / 1_000_000) * inputPerM * (discountPct / 100) : 0;
+  return { priced, inputPerM, discountPct, isGemini4, savedUsd };
 }
 
 function parseConversation(id) {
@@ -483,7 +576,7 @@ function getAllConversations() {
     activeIds.add(entry.name);
     const parsed = parseConversation(entry.name);
     if (!parsed) continue;
-    const lsMeta = convServiceCache.map.get(parsed.id);
+    const lsMeta = convServiceCache.map.get(parsed.id) || convServiceCache.detailMap.get(parsed.id);
     if (lsMeta) {
       const officialTitle = lsMeta.title || lsMeta.summary;
       if (officialTitle && officialTitle !== parsed.title) {
@@ -491,8 +584,11 @@ function getAllConversations() {
         for (const ev of parsed.events) ev.convTitle = officialTitle;
       }
       parsed.lsRunState = lsMeta.runState || '';
-      parsed.lsArchived = lsMeta.archived;
+      parsed.lsArchived = Boolean(lsMeta.archived);
       parsed.lsParentId = lsMeta.parentConversationId || '';
+      parsed.lsInteractive = Boolean(lsMeta.interactive);
+      parsed.lsIsSubagent = Boolean(lsMeta.isSubagent);
+      parsed.lsIsFork = Boolean(lsMeta.isFork);
     }
     list.push(parsed);
   }
@@ -503,6 +599,9 @@ function getAllConversations() {
     }
   }
   list.sort((a, b) => b.mtimeMs - a.mtimeMs);
+  if (convServiceCache.available) {
+    probeUnlistedRecentConvsAsync(list.slice(0, 8).map((c) => c.id));
+  }
   return list;
 }
 
@@ -519,6 +618,10 @@ function buildOverview(targetId, dayFilter, modelFilter, hourFilter) {
   let totalErrors = 0;
   let totalCompactions = 0;
   let nonCompactDrops = 0;
+  let totalSavedUsd = 0;
+  let gemini4SavedUsd = 0;
+  let pricedCacheRead = 0;
+  let gemini4CacheRead = 0;
 
   const allEvents = [];
   const convSummaries = [];
@@ -532,13 +635,26 @@ function buildOverview(targetId, dayFilter, modelFilter, hourFilter) {
     let cCp = 0;
     let cDrops = 0;
     let cCount = 0;
+    let cSavedUsd = 0;
     let lastEv = null;
 
     for (const e of c.events) {
       const mKey = e.model || c.model || 'unknown';
+      const evSavings = estimateModelCacheSavings(mKey, e.cacheRead);
       let mBucket = modelMap.get(mKey);
       if (!mBucket) {
-        mBucket = { model: mKey, requests: 0, totalTokens: 0, input: 0, cacheRead: 0, output: 0 };
+        mBucket = {
+          model: mKey,
+          requests: 0,
+          totalTokens: 0,
+          input: 0,
+          cacheRead: 0,
+          output: 0,
+          savedUsd: 0,
+          priced: evSavings.priced,
+          inputPerM: evSavings.inputPerM,
+          discountPct: evSavings.discountPct,
+        };
         modelMap.set(mKey, mBucket);
       }
       mBucket.requests += 1;
@@ -546,6 +662,7 @@ function buildOverview(targetId, dayFilter, modelFilter, hourFilter) {
       mBucket.cacheRead += e.cacheRead;
       mBucket.output += e.output;
       mBucket.totalTokens += e.input + e.cacheRead + e.output;
+      mBucket.savedUsd += evSavings.savedUsd;
 
       if (activeModel && mKey !== activeModel) continue;
 
@@ -554,6 +671,15 @@ function buildOverview(targetId, dayFilter, modelFilter, hourFilter) {
       cIn += e.input;
       cCache += e.cacheRead;
       cOut += e.output;
+      if (evSavings.priced && e.cacheRead > 0) {
+        cSavedUsd += evSavings.savedUsd;
+        totalSavedUsd += evSavings.savedUsd;
+        pricedCacheRead += e.cacheRead;
+        if (evSavings.isGemini4) {
+          gemini4SavedUsd += evSavings.savedUsd;
+          gemini4CacheRead += e.cacheRead;
+        }
+      }
       if (e.type === 'CHECKPOINT') cCp++;
       if (e.cacheDrop && !e.afterCompaction) cDrops++;
       allEvents.push(e);
@@ -591,6 +717,7 @@ function buildOverview(targetId, dayFilter, modelFilter, hourFilter) {
         output: cOut,
         compactions: cCp,
         hitRate: cDenom > 0 ? Number(((cCache / cDenom) * 100).toFixed(1)) : 0,
+        savedUsd: Number(cSavedUsd.toFixed(2)),
         lastTs: lastEv.ts,
         mtimeMs: c.mtimeMs,
       });
@@ -601,7 +728,11 @@ function buildOverview(targetId, dayFilter, modelFilter, hourFilter) {
   const modelsBreakdown = [...modelMap.values()]
     .map((m) => {
       const den = m.input + m.cacheRead;
-      return { ...m, hitRate: den > 0 ? Number(((m.cacheRead / den) * 100).toFixed(1)) : 0 };
+      return {
+        ...m,
+        savedUsd: Number((m.savedUsd || 0).toFixed(2)),
+        hitRate: den > 0 ? Number(((m.cacheRead / den) * 100).toFixed(1)) : 0,
+      };
     })
     .sort((a, b) => b.totalTokens - a.totalTokens);
 
@@ -671,6 +802,14 @@ function buildOverview(targetId, dayFilter, modelFilter, hourFilter) {
     totalCompactions,
     nonCompactDrops,
     overallHitRate: denom > 0 ? Number(((totalCacheRead / denom) * 100).toFixed(1)) : 0,
+    cacheSavings: {
+      estimatedUsd: Number(totalSavedUsd.toFixed(2)),
+      gemini4Usd: Number(gemini4SavedUsd.toFixed(2)),
+      pricedCacheRead,
+      gemini4CacheRead,
+      pricedModelsCount: modelsBreakdown.filter((m) => m.priced && m.cacheRead > 0).length,
+      pricingBasis: 'gemini_api_paid_standard_lte200k',
+    },
     latestWatermark: latestEvent ? {
       convId: latestEvent.convId,
       convTitle: latestEvent.convTitle,
@@ -1496,7 +1635,14 @@ export function selectActiveWatermark(
   for (const c of convs) {
     if (!c) continue;
     const lsMeta = convServiceMap && typeof convServiceMap.get === 'function' ? convServiceMap.get(c.id) : null;
-    if (Boolean(c.lsParentId || lsMeta?.parentConversationId)) continue;
+    const isInteractive = Boolean(c.lsInteractive || lsMeta?.interactive);
+    const isArchived = Boolean(c.lsArchived || lsMeta?.archived);
+    const isSubagent = Boolean(
+      c.lsIsSubagent ||
+      lsMeta?.isSubagent ||
+      (!isInteractive && (c.lsParentId || lsMeta?.parentConversationId))
+    );
+    if (isSubagent || isArchived) continue;
     topLevel.push(c);
     if (topLevel.length >= 8) break;
   }

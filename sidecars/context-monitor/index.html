@@ -1148,6 +1148,7 @@
       <div class="kpi-label" data-i18n="kpiHit">缓存命中率</div>
       <div class="kpi-val green" id="kpiHit">-</div>
       <div class="progress-track"><div class="progress-fill" id="hitBar" style="width:0%"></div></div>
+      <div class="kpi-sub" id="kpiHitSub">-</div>
     </div>
     <div class="card kpi-card clickable" id="kpiReqsCard">
       <div class="kpi-label" data-i18n="kpiReqs">请求数</div>
@@ -1668,6 +1669,9 @@ const I18N = {
     idleNow: (rel) => `Idle · ${rel}`,
     noReqs: 'No requests',
     kpiTokSub: (c, i, o) => `Cache ${c} · New ${i} · Out ${o}`,
+    kpiHitSave: (usd) => `Est. Gemini API saved ~${usd}`,
+    kpiHitSaveNone: 'Gemini API estimate: $0.00',
+    kpiHitSaveTip: (usd, g4, tok) => `Estimated Gemini Developer API paid-tier cache savings (<=200K standard input rate): Total ~${usd} · Gemini 4 (95% off): ~${g4} · Priced cached tokens: ${tok}`,
     kpiReqSub: (d, e) => `Drops ${d} · Errors ${e}`,
     kpiCpVal: (n) => `${n}`,
     kpiCpSubAvg: (v) => `Avg trigger ${v}`,
@@ -1722,7 +1726,7 @@ const I18N = {
     clearFilter: 'Clear filter',
     modelCount: (n) => `${n} models`,
     noModelData: 'No model data',
-    modelRowSub: (reqs, hit) => `${reqs} reqs · Hit ${hit}%`,
+    modelRowSub: (reqs, hit, saved) => `${reqs} reqs · Hit ${hit}%${saved ? ` · ~${saved}` : ''}`,
     matchCount: (n) => `${n} matched`,
     convCount: (n) => `${n} sessions`,
     noConvMatch: 'No matching sessions',
@@ -1942,6 +1946,9 @@ const I18N = {
     idleNow: (rel) => `空闲 · ${rel}`,
     noReqs: '暂无请求',
     kpiTokSub: (c, i, o) => `缓存 ${c} · 新输入 ${i} · 输出 ${o}`,
+    kpiHitSave: (usd) => `按 Gemini API 估算省 ~${usd}`,
+    kpiHitSaveNone: 'Gemini API 费用估算：$0.00',
+    kpiHitSaveTip: (usd, g4, tok) => `按 Gemini Developer API 付费标准档（<=200K 输入费率）估算：总节省约 ${usd} · Gemini 4（95% 折扣）约 ${g4} · 已计价缓存 Token：${tok}`,
     kpiReqSub: (d, e) => `缓存骤降 ${d} · 错误 ${e}`,
     kpiCpVal: (n) => `${n} 次`,
     kpiCpSubAvg: (v) => `平均触发点 ${v}`,
@@ -1996,7 +2003,7 @@ const I18N = {
     clearFilter: '清除筛选',
     modelCount: (n) => `${n} 个模型`,
     noModelData: '暂无模型数据',
-    modelRowSub: (reqs, hit) => `${reqs} 次请求 · 命中率 ${hit}%`,
+    modelRowSub: (reqs, hit, saved) => `${reqs} 次请求 · 命中率 ${hit}%${saved ? ` · 省 ~${saved}` : ''}`,
     matchCount: (n) => `匹配 ${n} 个`,
     convCount: (n) => `共 ${n} 会话`,
     noConvMatch: '无匹配会话',
@@ -2216,6 +2223,9 @@ const I18N = {
     idleNow: (rel) => `アイドル · ${rel}`,
     noReqs: 'リクエストなし',
     kpiTokSub: (c, i, o) => `キャッシュ ${c} · 新規 ${i} · 出力 ${o}`,
+    kpiHitSave: (usd) => `Gemini API 換算節約 ~${usd}`,
+    kpiHitSaveNone: 'Gemini API 換算：$0.00',
+    kpiHitSaveTip: (usd, g4, tok) => `Gemini Developer API 有料標準枠（<=200K 入力単価）での推定節約額：合計 ~${usd} · Gemini 4（95%割引）~${g4} · 対象キャッシュトークン：${tok}`,
     kpiReqSub: (d, e) => `急落 ${d} · エラー ${e}`,
     kpiCpVal: (n) => `${n} 回`,
     kpiCpSubAvg: (v) => `平均発動点 ${v}`,
@@ -2270,7 +2280,7 @@ const I18N = {
     clearFilter: 'フィルタ解除',
     modelCount: (n) => `${n} モデル`,
     noModelData: 'モデルデータなし',
-    modelRowSub: (reqs, hit) => `${reqs} リクエスト · ヒット率 ${hit}%`,
+    modelRowSub: (reqs, hit, saved) => `${reqs} リクエスト · ヒット率 ${hit}%${saved ? ` · ~${saved}` : ''}`,
     matchCount: (n) => `${n} 件一致`,
     convCount: (n) => `全 ${n} セッション`,
     noConvMatch: '一致するセッションなし',
@@ -2490,6 +2500,9 @@ const I18N = {
     idleNow: (rel) => `Inactif · ${rel}`,
     noReqs: 'Aucune requête',
     kpiTokSub: (c, i, o) => `Cache ${c} · Nouv. ${i} · Sortie ${o}`,
+    kpiHitSave: (usd) => `Écon. API Gemini ~${usd}`,
+    kpiHitSaveNone: 'Estimation API Gemini : $0.00',
+    kpiHitSaveTip: (usd, g4, tok) => `Économies estimées au tarif payant Gemini Developer API (<=200K) : Total ~${usd} · Gemini 4 (-95 %) : ~${g4} · Tokens en cache tarifés : ${tok}`,
     kpiReqSub: (d, e) => `Chutes ${d} · Erreurs ${e}`,
     kpiCpVal: (n) => `${n}`,
     kpiCpSubAvg: (v) => `Seuil moyen ${v}`,
@@ -2544,7 +2557,7 @@ const I18N = {
     clearFilter: 'Effacer',
     modelCount: (n) => `${n} modèles`,
     noModelData: 'Aucune donnée modèle',
-    modelRowSub: (reqs, hit) => `${reqs} req. · Cache ${hit}%`,
+    modelRowSub: (reqs, hit, saved) => `${reqs} req. · Cache ${hit}%${saved ? ` · ~${saved}` : ''}`,
     matchCount: (n) => `${n} trouvés`,
     convCount: (n) => `${n} sessions`,
     noConvMatch: 'Aucune session trouvée',
@@ -2764,6 +2777,9 @@ const I18N = {
     idleNow: (rel) => `Leerlauf · ${rel}`,
     noReqs: 'Keine Anfragen',
     kpiTokSub: (c, i, o) => `Cache ${c} · Neu ${i} · Out ${o}`,
+    kpiHitSave: (usd) => `Gemini API Ersparnis ~${usd}`,
+    kpiHitSaveNone: 'Gemini API Schätzung: $0.00',
+    kpiHitSaveTip: (usd, g4, tok) => `Geschätzte Ersparnis nach Gemini Developer API Standardtarif (<=200K): Gesamt ~${usd} · Gemini 4 (95 % Rabatt): ~${g4} · Berechnete Cache-Tokens: ${tok}`,
     kpiReqSub: (d, e) => `Einbrüche ${d} · Fehler ${e}`,
     kpiCpVal: (n) => `${n}`,
     kpiCpSubAvg: (v) => `Ø Auslösung ${v}`,
@@ -2818,7 +2834,7 @@ const I18N = {
     clearFilter: 'Filter löschen',
     modelCount: (n) => `${n} Modelle`,
     noModelData: 'Keine Modelldaten',
-    modelRowSub: (reqs, hit) => `${reqs} Anfr. · Cache ${hit}%`,
+    modelRowSub: (reqs, hit, saved) => `${reqs} Anfr. · Cache ${hit}%${saved ? ` · ~${saved}` : ''}`,
     matchCount: (n) => `${n} Treffer`,
     convCount: (n) => `${n} Sitzungen`,
     noConvMatch: 'Keine passende Sitzung',
@@ -3073,6 +3089,12 @@ function fmtNum(n) {
   if (n >= 1e6) return (n / 1e6).toFixed(1).replace(/\.0$/, '') + 'M';
   if (n >= 1e3) return (n / 1e3).toFixed(1).replace(/\.0$/, '') + 'K';
   return String(n || 0);
+}
+
+function fmtUsd(n) {
+  const v = Number(n) || 0;
+  if (v >= 1000) return '$' + v.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  return '$' + v.toFixed(2);
 }
 
 function fmtTime(ts) {
@@ -3419,6 +3441,15 @@ function renderKPIs(d) {
 
   document.getElementById('kpiHit').textContent = d.overallHitRate + '%';
   document.getElementById('hitBar').style.width = Math.min(100, d.overallHitRate) + '%';
+  const hitSubEl = document.getElementById('kpiHitSub');
+  const cs = d.cacheSavings;
+  if (cs && cs.estimatedUsd > 0) {
+    hitSubEl.textContent = dict.kpiHitSave(fmtUsd(cs.estimatedUsd));
+    hitSubEl.title = dict.kpiHitSaveTip(fmtUsd(cs.estimatedUsd), fmtUsd(cs.gemini4Usd || 0), fmtNum(cs.pricedCacheRead || 0));
+  } else {
+    hitSubEl.textContent = dict.kpiHitSaveNone;
+    hitSubEl.title = '';
+  }
 
   document.getElementById('kpiReqs').textContent = d.totalRequests.toLocaleString();
   document.getElementById('kpiReqsSub').textContent = dict.kpiReqSub(d.nonCompactDrops, d.totalErrors);
@@ -4365,7 +4396,7 @@ function renderRankPanel(d) {
           <span style="font-variant-numeric:tabular-nums">${fmtNum(r.totalTokens)}</span>
         </div>
         <div class="rank-bar-track"><div class="rank-bar-fill" style="width:${pct}%;background:${col}"></div></div>
-        <div class="breakdown-sub">${dict.modelRowSub(r.requests, r.hitRate)}</div>
+        <div class="breakdown-sub">${dict.modelRowSub(r.requests, r.hitRate, r.priced && r.savedUsd > 0 ? fmtUsd(r.savedUsd) : '')}</div>
       </div>`;
     }).join('');
 
