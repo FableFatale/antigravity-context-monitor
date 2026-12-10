@@ -282,13 +282,56 @@ function extractMarkdownSection(md, headingRegex) {
   return body.join('\n').trim();
 }
 
+function extractMarkdownSubSection(md, headingRegex) {
+  const lines = String(md || '').split(/\r?\n/);
+  let start = -1;
+  for (let i = 0; i < lines.length; i++) {
+    if (headingRegex.test(lines[i])) {
+      start = i + 1;
+      break;
+    }
+  }
+  if (start === -1) return '';
+  const body = [];
+  for (let i = start; i < lines.length; i++) {
+    if (/^#{2,3}\s+/.test(lines[i])) break;
+    body.push(lines[i]);
+  }
+  return body.join('\n').trim();
+}
+
+function extractMissingUpstreamBoundaries(upstreamBrief, currentBrief, upstreamId) {
+  const up = String(upstreamBrief || '');
+  const cur = String(currentBrief || '');
+  if (!up || !cur) return [];
+  const curDates = new Set(cur.match(/\b20\d{2}[-/]\d{2}[-/]\d{2}\b/g) || []);
+  const boundaryLineRe = /(?:--start=|--end=|<=|>=|~|至|截止|cutoff|boundary|date\s*range|window|口径|周期|严禁超过|不得超过|do not exceed)/i;
+  const isoDateRe = /\b20\d{2}[-/]\d{2}[-/]\d{2}\b/g;
+  const alerts = [];
+  const seen = new Set();
+  for (const rawLine of up.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line || !boundaryLineRe.test(line)) continue;
+    const dates = line.match(isoDateRe);
+    if (!dates || dates.length === 0) continue;
+    const missingDates = [...new Set(dates)].filter((d) => !curDates.has(d));
+    if (missingDates.length === 0) continue;
+    const compact = line.replace(/^[-*]\s*/, '').slice(0, 220);
+    const key = missingDates.join(',') + '|' + compact.slice(0, 60);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    alerts.push(`- [Upstream hop ${String(upstreamId || '').slice(0, 8)} — verify if still active, missing ${missingDates.join(', ')}]: ${compact}`);
+    if (alerts.length >= 6) break;
+  }
+  return alerts;
+}
+
 function extractCarriedInvariants(handoffChain, currentBriefText) {
   const cur = String(currentBriefText || '').trim();
-  if (/^##\s+Persistent Invariants\b/mi.test(cur)) {
-    return '';
-  }
+  const hasPersistent = /^##\s+Persistent Invariants\b/mi.test(cur);
+  const curDataScope = extractMarkdownSubSection(cur, /^###\s+(?:\(c\)\s*)?Active Data Scope\b/i);
   if (!Array.isArray(handoffChain) || handoffChain.length === 0) {
-    return '';
+    return { carriedInvariants: '', carriedDataScope: '' };
   }
 
   const capText = (text, maxChars = 2000) => {
@@ -296,6 +339,11 @@ function extractCarriedInvariants(handoffChain, currentBriefText) {
     if (trimmed.length <= maxChars) return trimmed;
     return `${trimmed.slice(0, maxChars).trimEnd()}\n...(truncated)`;
   };
+
+  let carriedInvariants = '';
+  let carriedScopeSection = '';
+  let missingBoundaryAlerts = [];
+  let checkedLatestUpstream = false;
 
   for (let i = handoffChain.length - 1; i >= 0; i--) {
     const id = handoffChain[i];
@@ -310,22 +358,102 @@ function extractCarriedInvariants(handoffChain, currentBriefText) {
     }
     if (!content || (cur && content === cur)) continue;
 
-    const persistent = extractMarkdownSection(content, /^##\s+Persistent Invariants\b/i);
-    if (persistent) {
-      return capText(persistent, 2000);
+    if (!checkedLatestUpstream) {
+      checkedLatestUpstream = true;
+      if (cur) {
+        missingBoundaryAlerts = extractMissingUpstreamBoundaries(content, cur, id);
+      }
     }
 
-    const constraints = extractMarkdownSection(content, /^##\s+Active User Constraints\b/i);
-    const runtime = extractMarkdownSection(content, /^##\s+Runtime\s*&\s*Dependencies\b/i);
-    if (constraints || runtime) {
-      const parts = [];
-      if (runtime) parts.push(`### Runtime & Dependencies\n${runtime}`);
-      if (constraints) parts.push(`### Active User Constraints\n${constraints}`);
-      return capText(parts.join('\n\n'), 2000);
+    if (!hasPersistent && !carriedInvariants) {
+      const persistent = extractMarkdownSection(content, /^##\s+Persistent Invariants\b/i);
+      if (persistent) {
+        carriedInvariants = capText(persistent, 2000);
+      } else {
+        const constraints = extractMarkdownSection(content, /^##\s+Active User Constraints\b/i);
+        const runtime = extractMarkdownSection(content, /^##\s+Runtime\s*&\s*Dependencies\b/i);
+        if (constraints || runtime) {
+          const parts = [];
+          if (runtime) parts.push(`### Runtime & Dependencies\n${runtime}`);
+          if (constraints) parts.push(`### Active User Constraints\n${constraints}`);
+          carriedInvariants = capText(parts.join('\n\n'), 2000);
+        }
+      }
+    }
+
+    if (!curDataScope && !carriedScopeSection) {
+      const upScope = extractMarkdownSubSection(content, /^###\s+(?:\(c\)\s*)?Active Data Scope\b/i);
+      if (upScope) {
+        carriedScopeSection = capText(upScope, 1500);
+      }
+    }
+
+    if ((hasPersistent || carriedInvariants) && (curDataScope || carriedScopeSection) && checkedLatestUpstream) {
+      break;
     }
   }
 
-  return '';
+  const scopeParts = [];
+  if (carriedScopeSection) scopeParts.push(carriedScopeSection);
+  if (missingBoundaryAlerts.length > 0) scopeParts.push(missingBoundaryAlerts.join('\n'));
+  const carriedDataScope = capText(scopeParts.join('\n\n'), 1800);
+
+  return { carriedInvariants, carriedDataScope };
+}
+
+function collectChainConfirmedDecisions(handoffChain, currentDecisions, currentConvId) {
+  const merged = [];
+  const seen = new Set();
+  const pushUnique = (item) => {
+    const clean = String(item || '').replace(/\s+/g, ' ').trim();
+    if (!clean) return;
+    const key = clean.toLowerCase().slice(0, 140);
+    if (seen.has(key)) return;
+    seen.add(key);
+    merged.push(clean);
+  };
+
+  if (Array.isArray(handoffChain)) {
+    const upstreamIds = handoffChain.filter((id) => id && id !== currentConvId).slice(-5);
+    for (const id of upstreamIds) {
+      const logPath = join(APP_DATA, 'brain', id, '.system_generated', 'logs', 'transcript.jsonl');
+      if (!existsSync(logPath)) continue;
+      try {
+        const lines = readFileSync(logPath, 'utf-8').split('\n').filter(Boolean);
+        let pendingQ = '';
+        for (const line of lines) {
+          let o;
+          try { o = JSON.parse(line); } catch { continue; }
+          if (o.type === 'GENERIC' && typeof o.content === 'string' && pendingQ && /\bA1:\s*/.test(o.content)) {
+            const answers = o.content
+              .split(/\r?\n/)
+              .filter((l) => /^A\d+:\s*/.test(l.trim()))
+              .map((l) => l.trim());
+            if (answers.length > 0) {
+              pushUnique(`Q: ${pendingQ.slice(0, 100)} => ${answers.join(' | ').slice(0, 160)}`);
+            }
+            pendingQ = '';
+          }
+          if (Array.isArray(o.tool_calls)) {
+            for (const tc of o.tool_calls) {
+              if (tc.name === 'ask_question' && tc.args?.questions) {
+                try {
+                  const rawQ = unquoteArg(tc.args.questions);
+                  const parsedQ = typeof rawQ === 'string' ? JSON.parse(rawQ) : rawQ;
+                  if (Array.isArray(parsedQ) && parsedQ.length > 0) {
+                    pendingQ = parsedQ.map((item) => item.question || '').filter(Boolean).join(' ; ');
+                  }
+                } catch {}
+              }
+            }
+          }
+        }
+      } catch {}
+    }
+  }
+
+  for (const d of currentDecisions || []) pushUnique(d);
+  return merged.slice(-8);
 }
 
 function collectBrainArtifacts(convId, briefPath) {
@@ -426,6 +554,9 @@ function writeHandoffSummaryArtifact(targetConvId, info) {
     }
     if (info.carriedInvariants) {
       lines.push('', '## Persistent Invariants (Carried Forward Verbatim)', '', info.carriedInvariants);
+    }
+    if (info.carriedDataScope) {
+      lines.push('', '## Inherited Data Scope & Hard Boundaries (Auto-Carried)', '', info.carriedDataScope);
     }
     if (Array.isArray(info.projectDocs) && info.projectDocs.length > 0) {
       lines.push('', '## Project Memory & Anchor Docs', ...info.projectDocs.map((p) => `- \`${p}\``));
@@ -684,7 +815,8 @@ async function main() {
   const summary = parseTranscript(convId);
   const gitSnapshots = collectGitSnapshots(summary.rawEditedPaths);
   const projectDocs = collectProjectDocs(summary.rawEditedPaths);
-  const carriedInvariants = extractCarriedInvariants(summary.handoffChain, semanticBrief);
+  const { carriedInvariants, carriedDataScope } = extractCarriedInvariants(summary.handoffChain, semanticBrief);
+  const chainConfirmedDecisions = collectChainConfirmedDecisions(summary.handoffChain, summary.confirmedDecisions, convId);
   const brainArtifacts = collectBrainArtifacts(convId, briefPath);
 
   const targetModel = summary.lastModel || 'flash';
@@ -713,10 +845,10 @@ async function main() {
       ...summary.recentUserTurns.map((t, i) => `  ${i + 1}. ${t}`)
     );
   }
-  if (summary.confirmedDecisions.length > 0) {
+  if (chainConfirmedDecisions.length > 0) {
     promptLines.push(
-      `- Confirmed user decisions (${summary.confirmedDecisions.length}):`,
-      ...summary.confirmedDecisions.map((d) => `  - ${d}`)
+      `- Confirmed user decisions (${chainConfirmedDecisions.length}):`,
+      ...chainConfirmedDecisions.map((d) => `  - ${d}`)
     );
   }
   if (summary.lastAssistantConclusion) {
@@ -728,6 +860,9 @@ async function main() {
   }
   if (carriedInvariants) {
     promptLines.push('', '## Persistent Invariants (Carried Forward Verbatim)', carriedInvariants);
+  }
+  if (carriedDataScope) {
+    promptLines.push('', '## Inherited Data Scope & Hard Boundaries (Auto-Carried)', carriedDataScope);
   }
   if (projectDocs.length > 0) {
     promptLines.push('', '## Project Memory & Anchor Docs (Read Before Editing)', ...projectDocs.map((p) => `- ${p}`));
@@ -807,7 +942,8 @@ async function main() {
       gitRepos: gitSnapshots.map((g) => ({ root: g.root, branch: g.branch, dirtyCount: g.statusLines.length })),
       brainArtifactsCount: brainArtifacts.length,
       webSearchesCount: summary.webSearches.length,
-      confirmedDecisionsCount: summary.confirmedDecisions.length,
+      confirmedDecisionsCount: chainConfirmedDecisions.length,
+      hasCarriedDataScope: Boolean(carriedDataScope),
       recentErrorsCount: summary.recentErrors.length,
       runtimeModuleErrCount: summary.runtimeModuleErrCount,
       postHandoffCommandConfigured: Boolean(getPostHandoffCommand()),
@@ -844,6 +980,7 @@ async function main() {
     lastAssistantConclusion: summary.lastAssistantConclusion,
     lastAssistantLine: summary.lastAssistantLine,
     carriedInvariants,
+    carriedDataScope,
     projectDocs,
     editedFiles: summary.editedFiles,
   });
