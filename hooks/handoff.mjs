@@ -300,6 +300,22 @@ function extractMarkdownSubSection(md, headingRegex) {
   return body.join('\n').trim();
 }
 
+function truncateClean(text, maxLen = 240) {
+  const s = String(text || '').trim();
+  if (s.length <= maxLen) return s;
+  const slice = s.slice(0, maxLen);
+  const minCut = Math.floor(maxLen * 0.6);
+  let cut = -1;
+  for (let i = slice.length - 1; i >= minCut; i--) {
+    if (/[\s，。；,;)\]`]/.test(slice[i])) {
+      cut = i;
+      break;
+    }
+  }
+  const head = (cut >= minCut ? slice.slice(0, cut) : slice).replace(/[\s,;，；]+$/, '');
+  return `${head}...`;
+}
+
 function extractMissingUpstreamBoundaries(upstreamBrief, currentBrief, upstreamId) {
   const up = String(upstreamBrief || '');
   const cur = String(currentBrief || '');
@@ -307,20 +323,60 @@ function extractMissingUpstreamBoundaries(upstreamBrief, currentBrief, upstreamI
   const curDates = new Set(cur.match(/\b20\d{2}[-/]\d{2}[-/]\d{2}\b/g) || []);
   const boundaryLineRe = /(?:--start=|--end=|<=|>=|~|至|截止|cutoff|boundary|date\s*range|window|口径|周期|严禁超过|不得超过|do not exceed)/i;
   const isoDateRe = /\b20\d{2}[-/]\d{2}[-/]\d{2}\b/g;
-  const alerts = [];
-  const seen = new Set();
-  for (const rawLine of up.split(/\r?\n/)) {
-    const line = rawLine.trim();
-    if (!line || !boundaryLineRe.test(line)) continue;
+
+  let sectionPriority = 1;
+  const candidates = [];
+  const lines = up.split(/\r?\n/);
+  for (let idx = 0; idx < lines.length; idx++) {
+    const line = lines[idx].trim();
+    if (!line) continue;
+    if (/^###\s+(?:\(c\)\s*)?Active Data Scope\b/i.test(line)) {
+      sectionPriority = 4;
+      continue;
+    }
+    if (/^##\s+Persistent Invariants\b/i.test(line)) {
+      sectionPriority = 3;
+      continue;
+    }
+    if (/^##\s+(?:\d+\.\s*)?(?:Pending Proposals|Next Pending Steps)\b/i.test(line)) {
+      sectionPriority = 2;
+      continue;
+    }
+    if (/^##\s+/.test(line)) {
+      sectionPriority = 1;
+      continue;
+    }
+    if (!boundaryLineRe.test(line)) continue;
     const dates = line.match(isoDateRe);
     if (!dates || dates.length === 0) continue;
     const missingDates = [...new Set(dates)].filter((d) => !curDates.has(d));
     if (missingDates.length === 0) continue;
-    const compact = line.replace(/^[-*]\s*/, '').slice(0, 220);
-    const key = missingDates.join(',') + '|' + compact.slice(0, 60);
-    if (seen.has(key)) continue;
-    seen.add(key);
-    alerts.push(`- [Upstream hop ${String(upstreamId || '').slice(0, 8)} — verify if still active, missing ${missingDates.join(', ')}]: ${compact}`);
+    candidates.push({
+      priority: sectionPriority,
+      missingDates,
+      compact: truncateClean(line.replace(/^[-*]\s*/, ''), 240),
+      idx,
+    });
+  }
+
+  candidates.sort((a, b) =>
+    b.priority - a.priority ||
+    b.missingDates.length - a.missingDates.length ||
+    a.idx - b.idx
+  );
+
+  const alerts = [];
+  const coveredDates = new Set();
+  const seenText = new Set();
+  const shortUp = String(upstreamId || '').slice(0, 8);
+  for (const c of candidates) {
+    const newDates = c.missingDates.filter((d) => !coveredDates.has(d));
+    if (newDates.length === 0) continue;
+    const textKey = c.compact.slice(0, 80);
+    if (seenText.has(textKey)) continue;
+    seenText.add(textKey);
+    for (const d of c.missingDates) coveredDates.add(d);
+    alerts.push(`- [Upstream hop ${shortUp} — verify if still active, missing ${newDates.join(', ')}]: ${c.compact}`);
     if (alerts.length >= 6) break;
   }
   return alerts;
@@ -1042,6 +1098,8 @@ async function main() {
     promptChars: createBody.prompt[0].text.length,
     hasPersistentInvariants: /^##\s+Persistent Invariants\b/mi.test(semanticBrief) || Boolean(carriedInvariants),
     hasCarriedInvariants: Boolean(carriedInvariants),
+    hasInheritedScope: Boolean(carriedDataScope),
+    confirmedDecisionsCount: summary.confirmedDecisions.length,
     projectDocsCount: projectDocs.length,
     copiedArtifactsCount: copiedArtifacts.length,
     handoffSummaryArtifact,
