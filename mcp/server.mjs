@@ -83,7 +83,7 @@ const __App = ${AppId};
 const __applyTheme = ${applyThemeId || '(() => {})'};
 const __applyVars = ${applyVarsId || '(() => {})'};
 
-const app = new __App({ name: 'Context & Cache Monitor', version: '1.8.29' }, {});
+const app = new __App({ name: 'Context & Cache Monitor', version: '1.8.30' }, {});
 
 const applyCtx = (ctx) => {
   if (!ctx) return;
@@ -185,7 +185,7 @@ ensureConnected()
 }
 
 const server = new Server(
-  { name: 'context-monitor', version: '1.8.29' },
+  { name: 'context-monitor', version: '1.8.30' },
   {
     capabilities: {
       tools: {},
@@ -248,7 +248,7 @@ server.setRequestHandler(ListToolsRequestSchema, async () => ({
         },
         'com.google.antigravity/ui': {
           entrypoints: [
-            { type: 'aux_pane', title: 'Context & Cache' },
+            { type: 'aux_pane', title: 'Context & Cache', hideFloatingComposer: true },
             { type: 'global', title: 'Context & Cache' },
           ],
         },

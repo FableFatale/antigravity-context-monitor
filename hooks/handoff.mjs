@@ -18,6 +18,16 @@ function getPostHandoffCommand() {
   }
 }
 
+function getKeepOldUnarchivedIfSideChat() {
+  try {
+    if (!existsSync(AUTO_COMPACT_PATH)) return true;
+    const cfg = JSON.parse(readFileSync(AUTO_COMPACT_PATH, 'utf-8'));
+    return cfg?.keepOldUnarchivedIfSideChat !== false;
+  } catch {
+    return true;
+  }
+}
+
 function runPostHandoffAudit(record) {
   const result = {
     auditLogged: false,
@@ -580,6 +590,108 @@ function copyBrainArtifacts(sourceConvId, targetConvId) {
   return copied;
 }
 
+function unescapePbtxtString(raw) {
+  const bytes = [];
+  const s = String(raw || '');
+  for (let i = 0; i < s.length; i++) {
+    if (s[i] === '\\' && i + 1 < s.length) {
+      const next = s[i + 1];
+      if (/[0-7]/.test(next)) {
+        const oct = s.slice(i + 1, i + 4).match(/^[0-7]{1,3}/)[0];
+        bytes.push(parseInt(oct, 8) & 0xff);
+        i += oct.length;
+        continue;
+      }
+      const map = { n: 10, r: 13, t: 9, '"': 34, "'": 39, '\\': 92 };
+      if (map[next] !== undefined) {
+        bytes.push(map[next]);
+        i += 1;
+        continue;
+      }
+    }
+    const chBuf = Buffer.from(s[i], 'utf-8');
+    for (const b of chBuf) bytes.push(b);
+  }
+  return Buffer.from(bytes).toString('utf-8');
+}
+
+function parseSideQuestions(convId) {
+  if (!convId) return [];
+  const pbtxtPath = join(APP_DATA, 'annotations', `${convId}.pbtxt`);
+  if (!existsSync(pbtxtPath)) return [];
+  let text = '';
+  try {
+    text = readFileSync(pbtxtPath, 'utf-8');
+  } catch {
+    return [];
+  }
+
+  const ids = [];
+  const seen = new Set();
+  for (const m of text.matchAll(/side_question_cascade_ids\s*:\s*"((?:\\.|[^"\\])*)"/g)) {
+    const id = unescapePbtxtString(m[1]).trim();
+    if (id && !seen.has(id)) {
+      seen.add(id);
+      ids.push(id);
+    }
+  }
+  if (ids.length === 0) return [];
+
+  const titleMap = new Map();
+  for (const m of text.matchAll(/side_question_titles\s*:\s*\{[^}]*key\s*:\s*"((?:\\.|[^"\\])*)"[^}]*value\s*:\s*"((?:\\.|[^"\\])*)"[^}]*\}/g)) {
+    const k = unescapePbtxtString(m[1]).trim();
+    const v = unescapePbtxtString(m[2]).trim();
+    if (k) titleMap.set(k, v);
+  }
+
+  const results = [];
+  for (const sideId of ids.slice(0, 8)) {
+    const sideLogPath = join(APP_DATA, 'brain', sideId, '.system_generated', 'logs', 'transcript.jsonl');
+    const hasLog = existsSync(sideLogPath);
+    let userTurns = 0;
+    const questions = [];
+    let lastReply = '';
+
+    if (hasLog) {
+      try {
+        const lines = readFileSync(sideLogPath, 'utf-8').split('\n').filter(Boolean);
+        for (const line of lines) {
+          let o;
+          try {
+            o = JSON.parse(line);
+          } catch {
+            continue;
+          }
+          if (o.type === 'USER_INPUT') {
+            userTurns++;
+            const m = String(o.content || '').match(/<USER_REQUEST>\s*([\s\S]*?)\s*<\/USER_REQUEST>/);
+            if (m && m[1]) {
+              const cleaned = m[1].replace(/^@\[Quote\]\s*/i, '').replace(/\s+/g, ' ').trim();
+              if (cleaned) questions.push(truncateClean(cleaned, 200));
+            }
+          } else if (o.type === 'PLANNER_RESPONSE' && typeof o.content === 'string' && o.content.trim()) {
+            const norm = o.content.trim().replace(/\s+/g, ' ');
+            if (norm.length >= 40 || !lastReply) {
+              lastReply = truncateClean(norm, 500);
+            }
+          }
+        }
+      } catch {}
+    }
+
+    results.push({
+      id: sideId,
+      title: titleMap.get(sideId) || sideId.slice(0, 8),
+      logPath: hasLog ? sideLogPath : '',
+      userTurns,
+      recentQuestions: questions.slice(-2),
+      lastReply,
+    });
+  }
+
+  return results;
+}
+
 function writeHandoffSummaryArtifact(targetConvId, info) {
   if (!targetConvId) return false;
   const dstDir = join(APP_DATA, 'brain', targetConvId);
@@ -613,6 +725,25 @@ function writeHandoffSummaryArtifact(targetConvId, info) {
     }
     if (info.carriedDataScope) {
       lines.push('', '## Inherited Data Scope & Hard Boundaries (Auto-Carried)', '', info.carriedDataScope);
+    }
+    if (Array.isArray(info.sideQuestions) && info.sideQuestions.length > 0) {
+      lines.push(
+        '',
+        '## Attached Side Conversations (侧边对话)',
+        '',
+        `- **Original Session with Side-Chat UI**: [原会话（含侧边对话）](conversation://${info.sourceConvId})${info.skippedArchiveForSideChat ? ' (kept unarchived for direct sidebar access)' : ''}`
+      );
+      for (let i = 0; i < info.sideQuestions.length; i++) {
+        const sq = info.sideQuestions[i];
+        lines.push(`- **${i + 1}. ${sq.title}** (\`${sq.id}\`, \`${sq.userTurns}\` user turns)`);
+        if (sq.logPath) lines.push(`  - Transcript: \`${sq.logPath}\``);
+        if (sq.recentQuestions.length > 0) {
+          lines.push(`  - Recent Q: ${sq.recentQuestions.join(' | ')}`);
+        }
+        if (sq.lastReply) {
+          lines.push(`  - Latest Reply Excerpt: ${sq.lastReply}`);
+        }
+      }
     }
     if (Array.isArray(info.projectDocs) && info.projectDocs.length > 0) {
       lines.push('', '## Project Memory & Anchor Docs', ...info.projectDocs.map((p) => `- \`${p}\``));
@@ -836,6 +967,8 @@ async function main() {
   const dryRun = args.includes('--dry-run');
   const printPrompt = args.includes('--print-prompt');
   const archiveOld = args.includes('--archive-old');
+  const forceArchive = args.includes('--force-archive');
+  const keepIfSideChatFlag = args.includes('--keep-if-side-chat');
   const noteIdx = args.indexOf('--note');
   const extraNote = noteIdx >= 0 && args[noteIdx + 1] ? args[noteIdx + 1] : '';
   const briefIdx = args.indexOf('--brief-file');
@@ -869,6 +1002,10 @@ async function main() {
   const projectId = rawProjectId && rawProjectId !== 'outside-of-project' ? rawProjectId : '';
 
   const summary = parseTranscript(convId);
+  const sideQuestions = parseSideQuestions(convId);
+  const keepUnarchivedForSideChat = sideQuestions.length > 0 && !forceArchive && (keepIfSideChatFlag || getKeepOldUnarchivedIfSideChat());
+  const effectiveArchiveOld = archiveOld && !keepUnarchivedForSideChat;
+  const skippedArchiveForSideChat = archiveOld && !effectiveArchiveOld;
   const gitSnapshots = collectGitSnapshots(summary.rawEditedPaths);
   const projectDocs = collectProjectDocs(summary.rawEditedPaths);
   const { carriedInvariants, carriedDataScope } = extractCarriedInvariants(summary.handoffChain, semanticBrief);
@@ -919,6 +1056,24 @@ async function main() {
   }
   if (carriedDataScope) {
     promptLines.push('', '## Inherited Data Scope & Hard Boundaries (Auto-Carried)', carriedDataScope);
+  }
+  if (sideQuestions.length > 0) {
+    promptLines.push(
+      '',
+      '## Attached Side Conversations (侧边对话)',
+      `- Original conversation with live side-chat UI: [原会话（含侧边对话）](conversation://${convId})${skippedArchiveForSideChat ? ' (kept unarchived in sidebar)' : ''}`
+    );
+    for (let i = 0; i < sideQuestions.length; i++) {
+      const sq = sideQuestions[i];
+      promptLines.push(`- Side Chat ${i + 1}: "${sq.title}" (${sq.id}, ${sq.userTurns} user turns)`);
+      if (sq.logPath) promptLines.push(`  - Transcript: ${sq.logPath}`);
+      if (sq.recentQuestions.length > 0) {
+        promptLines.push(`  - Recent Q: ${sq.recentQuestions.join(' | ')}`);
+      }
+      if (sq.lastReply) {
+        promptLines.push(`  - Latest reply excerpt: ${sq.lastReply}`);
+      }
+    }
   }
   if (projectDocs.length > 0) {
     promptLines.push('', '## Project Memory & Anchor Docs (Read Before Editing)', ...projectDocs.map((p) => `- ${p}`));
@@ -981,6 +1136,10 @@ async function main() {
       targetModel,
       newTitle,
       archiveOld,
+      effectiveArchiveOld,
+      skippedArchiveForSideChat,
+      sideQuestionsCount: sideQuestions.length,
+      sideQuestionIds: sideQuestions.map((sq) => sq.id),
       handoffChain: summary.handoffChain,
       recentUserTurnsCount: summary.recentUserTurns.length,
       hasAssistantConclusion: Boolean(summary.lastAssistantConclusion),
@@ -1037,6 +1196,8 @@ async function main() {
     lastAssistantLine: summary.lastAssistantLine,
     carriedInvariants,
     carriedDataScope,
+    sideQuestions,
+    skippedArchiveForSideChat,
     projectDocs,
     editedFiles: summary.editedFiles,
   });
@@ -1046,7 +1207,7 @@ async function main() {
     title: oldTitle.startsWith('[已接力]') ? oldTitle : `[已接力] ${cleanTitle}`,
     tags: ['handoff-done'],
   };
-  if (archiveOld) oldAnnotations.archived = true;
+  if (effectiveArchiveOld) oldAnnotations.archived = true;
 
   const updatedOld = await callConversationApi(addr, csrf, 'UpdateConversation', {
     conversationId: convId,
@@ -1062,22 +1223,26 @@ async function main() {
       JSON.stringify({
         sourceConvId: convId,
         newConvId,
-        archived: Boolean(archiveOld),
+        archived: Boolean(effectiveArchiveOld),
+        skippedArchiveForSideChat: Boolean(skippedArchiveForSideChat),
+        sideQuestionsCount: sideQuestions.length,
         completedAt: new Date().toISOString(),
       }, null, 2),
       'utf-8'
     );
   } catch {}
 
-  const handoffMsg = archiveOld
+  const handoffMsg = effectiveArchiveOld
     ? `已无侵入接力至新会话 ${newConvId.slice(0, 8)}，并已自动归档旧会话`
-    : `已无侵入接力至新会话 ${newConvId.slice(0, 8)}`;
+    : skippedArchiveForSideChat
+      ? `已无侵入接力至新会话 ${newConvId.slice(0, 8)}（检测到 ${sideQuestions.length} 个侧边对话，已保留原会话不归档）`
+      : `已无侵入接力至新会话 ${newConvId.slice(0, 8)}`;
   const historyRecorded = recordAutoHandoffHistory({
     convId,
     convTitle: cleanTitle,
     contextTotal: summary.lastTokens,
     newConvId,
-    archiveOld,
+    archiveOld: effectiveArchiveOld,
     ok: true,
     reason: 'AUTO_HANDOFF',
     message: handoffMsg,
@@ -1093,13 +1258,16 @@ async function main() {
     hopCount: summary.handoffChain.length + 1,
     sourceTokens: summary.lastTokens,
     userTurns: summary.userTurns,
-    archivedOld: Boolean(archiveOld),
+    archivedOld: Boolean(effectiveArchiveOld),
+    skippedArchiveForSideChat: Boolean(skippedArchiveForSideChat),
+    sideQuestionsCount: sideQuestions.length,
+    sideQuestionIds: sideQuestions.map((sq) => sq.id),
     briefChars: semanticBrief.length,
     promptChars: createBody.prompt[0].text.length,
     hasPersistentInvariants: /^##\s+Persistent Invariants\b/mi.test(semanticBrief) || Boolean(carriedInvariants),
     hasCarriedInvariants: Boolean(carriedInvariants),
     hasInheritedScope: Boolean(carriedDataScope),
-    confirmedDecisionsCount: summary.confirmedDecisions.length,
+    confirmedDecisionsCount: chainConfirmedDecisions.length,
     projectDocsCount: projectDocs.length,
     copiedArtifactsCount: copiedArtifacts.length,
     handoffSummaryArtifact,
@@ -1113,7 +1281,10 @@ async function main() {
     newConvId,
     model: targetModel,
     projectId: projectId || 'outside-of-project',
-    archivedOld: Boolean(archiveOld),
+    archivedOld: Boolean(effectiveArchiveOld),
+    skippedArchiveForSideChat: Boolean(skippedArchiveForSideChat),
+    sideQuestionsCount: sideQuestions.length,
+    sideQuestionIds: sideQuestions.map((sq) => sq.id),
     copiedArtifactsCount: copiedArtifacts.length,
     handoffSummaryArtifact,
     briefChars: semanticBrief.length,

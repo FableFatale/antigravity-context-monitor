@@ -220,6 +220,59 @@ function detectRtkInstalled(customPath = '') {
   return false;
 }
 
+function unescapePbtxtString(raw) {
+  const bytes = [];
+  const s = String(raw || '');
+  for (let i = 0; i < s.length; i++) {
+    if (s[i] === '\\' && i + 1 < s.length) {
+      const next = s[i + 1];
+      if (/[0-7]/.test(next)) {
+        const oct = s.slice(i + 1, i + 4).match(/^[0-7]{1,3}/)[0];
+        bytes.push(parseInt(oct, 8) & 0xff);
+        i += oct.length;
+        continue;
+      }
+      const map = { n: 10, r: 13, t: 9, '"': 34, "'": 39, '\\': 92 };
+      if (map[next] !== undefined) {
+        bytes.push(map[next]);
+        i += 1;
+        continue;
+      }
+    }
+    const chBuf = Buffer.from(s[i], 'utf-8');
+    for (const b of chBuf) bytes.push(b);
+  }
+  return Buffer.from(bytes).toString('utf-8');
+}
+
+function detectSideQuestions(convId) {
+  if (!convId || convId === 'unknown') return [];
+  try {
+    const pbtxtPath = join(APP_DATA, 'annotations', `${convId}.pbtxt`);
+    if (!existsSync(pbtxtPath)) return [];
+    const text = readFileSync(pbtxtPath, 'utf-8');
+    const ids = [];
+    const seen = new Set();
+    for (const m of text.matchAll(/side_question_cascade_ids\s*:\s*"((?:\\.|[^"\\])*)"/g)) {
+      const id = unescapePbtxtString(m[1]).trim();
+      if (id && !seen.has(id)) {
+        seen.add(id);
+        ids.push(id);
+      }
+    }
+    if (ids.length === 0) return [];
+    const titleMap = new Map();
+    for (const m of text.matchAll(/side_question_titles\s*:\s*\{[^}]*key\s*:\s*"((?:\\.|[^"\\])*)"[^}]*value\s*:\s*"((?:\\.|[^"\\])*)"[^}]*\}/g)) {
+      const k = unescapePbtxtString(m[1]).trim();
+      const v = unescapePbtxtString(m[2]).trim();
+      if (k) titleMap.set(k, v);
+    }
+    return ids.map((id) => ({ id, title: titleMap.get(id) || id.slice(0, 8) }));
+  } catch {
+    return [];
+  }
+}
+
 function main() {
   const rawIn = readStdin();
   if (!rawIn) {
@@ -571,6 +624,10 @@ function main() {
     const handoffScript = join(homedir(), '.gemini', 'config', 'plugins', 'context-monitor', 'hooks', 'handoff.mjs').replace(/\\/g, '/');
     const briefFile = join(APP_DATA, 'brain', convId, 'scratch', 'handoff-brief.md').replace(/\\/g, '/');
     const archiveFlag = cfg.handoffArchiveOld !== false ? ' --archive-old' : '';
+    const sideQuestions = detectSideQuestions(convId);
+    const sideChatNote = sideQuestions.length > 0
+      ? `\n4. SIDE CONVERSATIONS DETECTED (${sideQuestions.length}): ${sideQuestions.map((sq) => `"${sq.title}" (${sq.id.slice(0, 8)})`).join(', ')}. Include any relevant conclusions from these side conversations in \`handoff-brief.md\`. Note that \`handoff.mjs\` will automatically carry side-chat excerpts into the new session and keep this original conversation unarchived so the user can still access the interactive side-chat panel in the sidebar — mention this clearly alongside the new session link.`
+      : '';
     const out = {
       injectSteps: [
         {
@@ -580,7 +637,8 @@ function main() {
               `Active context has reached the compaction threshold. Execute a lossless non-intrusive session handoff once the current atomic step is done:\n` +
               `1. Write a concise semantic handoff brief to \`${briefFile}\` via \`write_file\` (target total <= 6,000 chars; covering: Core Goal, Key Decisions Made, Pending Proposals / Unexecuted Recommendations, Ruled-Out Options, Active User Constraints, Next Pending Steps, and a REQUIRED \`## Persistent Invariants\` section). IMPORTANT: If the last 1-2 assistant turns presented numbered suggestions, audit checklists, or option lists not yet executed by the user, preserve EVERY item's number and title verbatim under \`## Pending Proposals / Unexecuted Recommendations\` (never collapse a multi-item list into one vague sentence). Size budget: cap \`## 2. Key Decisions Made & Completed Work\` to <= 1,500 chars (keep only the latest 1-2 hops' key milestones; do NOT stack older completed logs across hops — reference the source transcript path for older history). Keep \`## Persistent Invariants\` compact, deduplicated, and lossless with 3 subsections: (a) Runtime & Dependencies (\`cwd\`, \`node_modules\`/venv paths, key commands); (b) Script & Business Invariants (non-negotiable logic rules); (c) Active Data Scope & Hard Boundaries (REQUIRED whenever a task has target date ranges/cutoffs such as \`start\`/\`end\`/\`<= YYYY-MM-DD\`, target entity/shop/account lists, output schemas, or explicit "do not exceed / do not modify" user boundaries — carry verbatim across every hop until explicitly changed by the user).\n` +
               `2. Run \`node "${handoffScript}" --brief-file "${briefFile}"${archiveFlag}\` via \`run_command\` (which has ANTIGRAVITY_LS_ADDRESS & ANTIGRAVITY_CSRF_TOKEN).\n` +
-              `3. Present the returned \`newConvId\` to the user as \`[继续新会话](conversation://<newConvId>)\`.`,
+              `3. Present the returned \`newConvId\` to the user as \`[继续新会话](conversation://<newConvId>)\`.` +
+              sideChatNote,
           },
         },
       ],
