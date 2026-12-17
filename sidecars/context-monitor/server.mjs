@@ -844,20 +844,52 @@ function computeThresholdAdvice(events) {
   const activeEvs = recentEvs.length >= 10 ? recentEvs : events;
 
   const allCpWithCtx = events.filter((e) => e.type === 'CHECKPOINT' && e.contextTotal > 50000);
-  const recentCpWithCtx = activeEvs.filter((e) => e.type === 'CHECKPOINT' && e.contextTotal > 50000);
-  const cpWithCtx = recentCpWithCtx.length >= 3 ? recentCpWithCtx : allCpWithCtx;
-  const maxObserved = activeEvs.reduce((m, e) => Math.max(m, e.contextTotal || 0), 0);
+  // Exclude early manual /compact or prior low-threshold triggers (<150K) when higher checkpoints exist
+  const highCpWithCtx = allCpWithCtx.filter((e) => e.contextTotal >= 150000);
+  const cpWithCtx = highCpWithCtx.length > 0 ? highCpWithCtx : allCpWithCtx;
+  const maxObserved = events.reduce((m, e) => Math.max(m, e.contextTotal || 0), 0);
 
-  let observedCeiling;
+  // High-cache-hit peak distribution breaks the auto_handoff negative feedback loop when no new high CPs occur
+  const highHitContexts = events
+    .filter((e) => e.type !== 'CHECKPOINT' && !e.isError && (e.hitRate || 0) >= 80 && (e.contextTotal || 0) >= 80000)
+    .map((e) => e.contextTotal)
+    .sort((a, b) => a - b);
+  const highHitP95 = highHitContexts.length >= 20
+    ? Math.round(highHitContexts[Math.min(highHitContexts.length - 1, Math.floor((highHitContexts.length - 1) * 0.95))])
+    : 0;
+  const peakFloorCeiling = highHitP95 > 0
+    ? Math.min(Math.max(maxObserved, COMPACT_THRESHOLD), Math.round(highHitP95 / 0.8))
+    : 0;
+  const observedFloorFromMax = maxObserved >= 200000
+    ? Math.min(COMPACT_THRESHOLD, Math.round(maxObserved * 0.65))
+    : 0;
+
+  let cpCeiling = 0;
+  let ceilingSource = 'default_baseline';
   if (cpWithCtx.length >= 4) {
     // Use P75 so occasional early manual /compact runs do not drag down the true auto-compaction ceiling
     const sorted = cpWithCtx.map((e) => e.contextTotal).sort((a, b) => a - b);
     const p75Idx = Math.min(sorted.length - 1, Math.floor((sorted.length - 1) * 0.75));
-    observedCeiling = Math.round(sorted[p75Idx]);
+    cpCeiling = Math.round(sorted[p75Idx]);
+    ceilingSource = 'checkpoint_p75';
   } else if (cpWithCtx.length > 0) {
-    observedCeiling = Math.round(cpWithCtx.reduce((s, e) => s + e.contextTotal, 0) / cpWithCtx.length);
+    cpCeiling = Math.round(cpWithCtx.reduce((s, e) => s + e.contextTotal, 0) / cpWithCtx.length);
+    ceilingSource = 'checkpoint_avg';
+  }
+
+  let observedCeiling;
+  if (cpCeiling > 0) {
+    observedCeiling = Math.max(cpCeiling, peakFloorCeiling, observedFloorFromMax);
+    if (observedCeiling > cpCeiling) {
+      ceilingSource = peakFloorCeiling >= observedFloorFromMax ? 'high_hit_p95' : 'observed_peak';
+    }
   } else {
-    observedCeiling = Math.max(COMPACT_THRESHOLD, maxObserved);
+    observedCeiling = Math.max(COMPACT_THRESHOLD, peakFloorCeiling, maxObserved);
+    if (peakFloorCeiling >= COMPACT_THRESHOLD && peakFloorCeiling >= maxObserved) {
+      ceilingSource = 'high_hit_p95';
+    } else if (maxObserved > COMPACT_THRESHOLD) {
+      ceilingSource = 'observed_peak';
+    }
   }
 
   const nonCpDrops = activeEvs.filter((e) => e.cacheDrop && !e.afterCompaction);
@@ -900,6 +932,8 @@ function computeThresholdAdvice(events) {
     softWarn,
     recommendedCompact,
     observedCeiling,
+    ceilingSource,
+    highHitP95,
     maxObserved,
     cpSampleCount: cpWithCtx.length,
     nonCpDropCount: nonCpDrops.length,
@@ -923,6 +957,7 @@ export const DEFAULT_AUTO_COMPACT = {
   manualSetAt: 0,
   effectiveThresholdK: 180,
   effectiveThresholdReason: 'Auto-calculated by model & recent history',
+  modelThresholds: {},
   idleSeconds: 120,
   cooldownSeconds: 120,
   mode: 'auto_handoff', // 'auto_handoff' | 'ui_send' | 'toast_confirm' | 'hook_block'
@@ -1010,6 +1045,9 @@ function loadAutoCompactConfig() {
       const merged = {
         ...DEFAULT_AUTO_COMPACT,
         ...parsed,
+        modelThresholds: parsed.modelThresholds && typeof parsed.modelThresholds === 'object' && !Array.isArray(parsed.modelThresholds)
+          ? parsed.modelThresholds
+          : {},
         history: Array.isArray(parsed.history) ? parsed.history.slice(0, 20) : [],
       };
       if (!VALID_MODES.has(merged.mode)) merged.mode = 'auto_handoff';
@@ -1698,12 +1736,40 @@ function getLatestActiveWatermark(maxIdleMs = 0, options = {}) {
   return selectActiveWatermark(getAllConversations(), loadHookState(), convServiceCache.map, Date.now(), maxIdleMs, options);
 }
 
+function computeAllModelAutoThresholds(allEvs) {
+  const byModel = new Map();
+  for (const e of allEvs) {
+    const m = e.model && e.model !== 'unknown' ? e.model : '';
+    if (!m) continue;
+    let list = byModel.get(m);
+    if (!list) {
+      list = [];
+      byModel.set(m, list);
+    }
+    list.push(e);
+  }
+  const map = {};
+  for (const [m, evs] of byModel.entries()) {
+    if (evs.length < 10) continue;
+    const adv = computeThresholdAdvice(evs);
+    map[m] = {
+      autoK: Math.max(80, Math.round(adv.recommendedCompact / 1000)),
+      observedCeiling: adv.observedCeiling,
+      highHitP95: adv.highHitP95,
+      ceilingSource: adv.ceilingSource,
+      samples: evs.length,
+    };
+  }
+  return map;
+}
+
 function computeAutoThresholdForTarget(target) {
   const allConvs = getAllConversations();
   const allEvs = [];
   for (const c of allConvs) {
     for (const e of c.events) allEvs.push(e);
   }
+  const modelThresholds = computeAllModelAutoThresholds(allEvs);
   const now = Date.now();
   const model = target?.model && target.model !== 'unknown' ? target.model : '';
   if (model) {
@@ -1715,6 +1781,7 @@ function computeAutoThresholdForTarget(target) {
         autoK: k,
         basis: `自动按模型 ${model}（${modelEvs.length} 条记录）计算`,
         advice: adv,
+        modelThresholds,
       };
     }
   }
@@ -1727,6 +1794,7 @@ function computeAutoThresholdForTarget(target) {
     autoK: k,
     basis: `自动按近期使用记录（${sampleEvs.length} 条）计算`,
     advice: adv,
+    modelThresholds,
   };
 }
 
@@ -1758,12 +1826,16 @@ function resolveEffectiveThreshold(target) {
     reason = `手动锁定 ${effectiveK}K（自动参考 ${autoInfo.autoK}K）`;
   }
 
+  const prevModelThresholdsJson = JSON.stringify(autoCompactConfig.modelThresholds || {});
+  const nextModelThresholdsJson = JSON.stringify(autoInfo.modelThresholds || {});
   if (
     autoCompactConfig.effectiveThresholdK !== effectiveK ||
-    autoCompactConfig.effectiveThresholdReason !== reason
+    autoCompactConfig.effectiveThresholdReason !== reason ||
+    prevModelThresholdsJson !== nextModelThresholdsJson
   ) {
     autoCompactConfig.effectiveThresholdK = effectiveK;
     autoCompactConfig.effectiveThresholdReason = reason;
+    autoCompactConfig.modelThresholds = autoInfo.modelThresholds || {};
     dirty = true;
   }
 
@@ -1779,6 +1851,7 @@ function resolveEffectiveThreshold(target) {
     effectiveK,
     effectiveTokens: effectiveK * 1000,
     effectiveReason: reason,
+    modelThresholds: autoInfo.modelThresholds || {},
   };
 }
 
@@ -2205,6 +2278,7 @@ function getAutoCompactStatus() {
     autoThresholdK: eff.autoThresholdK,
     autoBasis: eff.autoBasis,
     thresholdMode: eff.thresholdMode,
+    modelThresholds: eff.modelThresholds || {},
     idleGuard,
     cooldownLeftSec,
     snoozeLeftSec,

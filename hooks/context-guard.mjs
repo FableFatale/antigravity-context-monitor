@@ -58,6 +58,50 @@ function unquoteArg(val) {
   return s;
 }
 
+const TIER_MAP = { xhigh: 'XHigh', high: 'High', medium: 'Medium', low: 'Low', thinking: 'Thinking', preview: 'Preview' };
+function formatTier(t) {
+  if (!t) return '';
+  return ` (${TIER_MAP[t] || t.charAt(0).toUpperCase() + t.slice(1)})`;
+}
+
+function normalizeModelName(raw) {
+  const s = String(raw || '').trim();
+  if (!s || s === 'unknown') return s;
+  if (/[\s()]/.test(s)) return s;
+  const low = s.toLowerCase();
+  const gemMatch = low.match(/^gemini-(\d+(?:\.\d+)?)-([a-z0-9]+)(?:-tiered)?(?:-(xhigh|high|medium|low|thinking|preview))?(?:-[a-z0-9]{1,3})?$/);
+  if (gemMatch) {
+    const ver = gemMatch[1];
+    const fam = gemMatch[2].charAt(0).toUpperCase() + gemMatch[2].slice(1);
+    return `Gemini ${ver} ${fam}${formatTier(gemMatch[3])}`;
+  }
+  const claudeMatch = low.match(/^claude-([a-z]+)-(\d+)(?:[.-](\d+))?(?:-(thinking))?(?:-(xhigh|high|medium|low))?$/);
+  if (claudeMatch) {
+    const fam = claudeMatch[1].charAt(0).toUpperCase() + claudeMatch[1].slice(1);
+    const ver = claudeMatch[3] ? `${claudeMatch[2]}.${claudeMatch[3]}` : claudeMatch[2];
+    const parts = [];
+    if (claudeMatch[4]) parts.push(TIER_MAP[claudeMatch[4]] || claudeMatch[4]);
+    if (claudeMatch[5]) parts.push(TIER_MAP[claudeMatch[5]] || claudeMatch[5]);
+    const tier = parts.length > 0 ? ` (${parts.join(' · ')})` : '';
+    return `Claude ${fam} ${ver}${tier}`;
+  }
+  const gptOssMatch = low.match(/^gpt-oss-([a-z0-9.]+)(?:-(xhigh|high|medium|low|thinking))?$/);
+  if (gptOssMatch) {
+    return `GPT-OSS ${gptOssMatch[1].toUpperCase()}${formatTier(gptOssMatch[2])}`;
+  }
+  const gptMatch = low.match(/^gpt-(\d+(?:\.\d+)?[a-z]?)(?:-(mini|nano|turbo|pro))?(?:-(xhigh|high|medium|low|thinking))?$/);
+  if (gptMatch) {
+    const sub = gptMatch[2] ? ` ${gptMatch[2].charAt(0).toUpperCase() + gptMatch[2].slice(1)}` : '';
+    return `GPT-${gptMatch[1]}${sub}${formatTier(gptMatch[3])}`;
+  }
+  const oMatch = low.match(/^(o[134])(?:-(mini|pro|preview))?(?:-(xhigh|high|medium|low))?$/);
+  if (oMatch) {
+    const sub = oMatch[2] ? ` ${oMatch[2].charAt(0).toUpperCase() + oMatch[2].slice(1)}` : '';
+    return `${oMatch[1].toUpperCase()}${sub}${formatTier(oMatch[3])}`;
+  }
+  return s;
+}
+
 function analyzeTranscript(transcriptPath) {
   if (!transcriptPath || !existsSync(transcriptPath)) return null;
   const tail = readTail(transcriptPath, 512 * 1024);
@@ -75,6 +119,7 @@ function analyzeTranscript(transcriptPath) {
   if (objs.length === 0) return null;
 
   let latestSnap = null;
+  let latestModel = '';
   let latestStep = 0;
   let lastCpIdx = -1;
   let lastCpStep = 0;
@@ -84,6 +129,9 @@ function analyzeTranscript(transcriptPath) {
     const o = objs[i];
     const step = Number(o.step_index) || i;
     if (step > latestStep) latestStep = step;
+    if (typeof o.model === 'string' && o.model.trim() && o.model.trim() !== 'unknown') {
+      latestModel = normalizeModelName(o.model);
+    }
     if (o.type === 'CHECKPOINT') {
       prevCpIdx = lastCpIdx;
       lastCpIdx = i;
@@ -194,6 +242,7 @@ function analyzeTranscript(transcriptPath) {
 
   return {
     snap: latestSnap,
+    model: latestModel,
     latestStep,
     lastCpStep,
     ledger,
@@ -334,12 +383,6 @@ function main() {
     return;
   }
 
-  const effectiveK = cfg.thresholdMode === 'auto'
-    ? (Number(cfg.effectiveThresholdK) || Number(cfg.thresholdK) || 180)
-    : (Number(cfg.thresholdK) || Number(cfg.effectiveThresholdK) || 180);
-  const thresholdTokens = Math.max(50, effectiveK) * 1000;
-  const softWarningTokens = Math.round(thresholdTokens * 0.7);
-
   let transcriptPath = payload.transcriptPath || '';
   if ((!transcriptPath || !existsSync(transcriptPath)) && payload.conversationId) {
     transcriptPath = join(APP_DATA, 'brain', payload.conversationId, '.system_generated', 'logs', 'transcript.jsonl');
@@ -350,6 +393,15 @@ function main() {
     process.stdout.write('{}');
     return;
   }
+
+  const modelEntry = analysis.model && cfg.modelThresholds && typeof cfg.modelThresholds === 'object'
+    ? cfg.modelThresholds[analysis.model]
+    : null;
+  const effectiveK = cfg.thresholdMode === 'auto'
+    ? (Number(modelEntry?.autoK) || Number(cfg.effectiveThresholdK) || Number(cfg.thresholdK) || 180)
+    : (Number(cfg.thresholdK) || Number(cfg.effectiveThresholdK) || 180);
+  const thresholdTokens = Math.max(50, effectiveK) * 1000;
+  const softWarningTokens = Math.round(thresholdTokens * 0.7);
 
   const { snap, lastCpStep, ledger, activeLedger } = analysis;
 
