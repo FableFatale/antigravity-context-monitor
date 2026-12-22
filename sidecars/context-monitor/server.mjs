@@ -20,7 +20,7 @@ const CONV_DB_DIR = join(APP_DATA, 'conversations');
 const PLUGIN_DATA_DIR = join(APP_DATA, 'plugin_data', 'context-monitor');
 const HANDOFF_AUDIT_PATH = join(PLUGIN_DATA_DIR, 'handoff-audit.jsonl');
 const PARSE_CACHE_PATH = join(PLUGIN_DATA_DIR, 'transcript-cache-v1.json');
-const PARSE_CACHE_VERSION = 3;
+const PARSE_CACHE_VERSION = 4;
 const ID_RE = /^[0-9a-f-]{8,}$/i;
 const COMPACT_THRESHOLD = 256000;
 const MODEL_RE = /\b((?:gemini-(?:\d|helium|carbon|neon|hydrogen|argon|pro|flash|ultra|exp)|claude-|gpt-|o[134]-)[a-z0-9._-]+)\b/gi;
@@ -296,12 +296,14 @@ function getTranscriptPath(id) {
   return existsSync(p) ? p : null;
 }
 
-function parseModelCacheProfile(modelName) {
+function parseModelCacheProfile(modelName, idleTtlOverrides = null) {
   const raw = String(modelName || '').trim();
   const lower = raw.toLowerCase();
   const isGemini4 = /\bgemini[\s-]*4\b/i.test(raw) || /\bgemini[\s-]*(?:helium|carbon|neon|hydrogen|argon)\b/i.test(raw);
   const isGemini3 = /\bgemini[\s-]*3(?:\.\d+)?\b/i.test(raw);
   const isGemini25 = /\bgemini[\s-]*2\.5\b/i.test(raw);
+  const isHelium = /\bhelium\b/i.test(raw);
+  const isClaude = /\bclaude\b/i.test(raw);
   const minFloor = (isGemini4 || isGemini3) ? 4096 : (isGemini25 ? 2048 : 4096);
   const discountPct = isGemini4 ? 95 : ((isGemini3 || isGemini25) ? 90 : 75);
   let family = raw;
@@ -317,7 +319,16 @@ function parseModelCacheProfile(modelName) {
       thinking = dashMatch[2].trim();
     }
   }
-  return { family: family.toLowerCase(), thinking: thinking.toLowerCase(), isGemini4, isGemini3, isGemini25, minFloor, discountPct };
+  const familyLower = family.toLowerCase();
+  let idleTtlSec = isHelium ? 105 : (isClaude ? 300 : 180);
+  if (idleTtlOverrides && typeof idleTtlOverrides === 'object') {
+    const rawOverride = idleTtlOverrides[raw] ?? idleTtlOverrides[lower] ?? idleTtlOverrides[family] ?? idleTtlOverrides[familyLower];
+    const num = Number(rawOverride);
+    if (Number.isFinite(num) && num >= 30 && num <= 3600) {
+      idleTtlSec = Math.round(num);
+    }
+  }
+  return { family: familyLower, thinking: thinking.toLowerCase(), isGemini4, isGemini3, isGemini25, isHelium, isClaude, minFloor, discountPct, idleTtlSec };
 }
 
 // Official Gemini Developer API paid-tier standard input pricing (<= 200K prompt tier, USD per 1M tokens)
@@ -453,7 +464,8 @@ function parseConversation(id) {
     let dropGapSec = null;
     let dropPrevModel = '';
     const resolvedStepModel = stepModel || currentModel || '';
-    const currProf = parseModelCacheProfile(resolvedStepModel);
+    const idleTtlOverrides = typeof autoCompactConfig !== 'undefined' ? autoCompactConfig?.modelIdleTtlSec : null;
+    const currProf = parseModelCacheProfile(resolvedStepModel, idleTtlOverrides);
     if (hasTokens && !isCheckpoint) {
       tokenStepCount++;
       afterCompaction = sawCheckpointSinceLastToken;
@@ -463,18 +475,18 @@ function parseConversation(id) {
           ? Math.max(0, Math.round((ts - lastTokenEvent.ts) / 1000))
           : null;
         if (lastTokenEvent.model && resolvedStepModel && lastTokenEvent.model !== resolvedStepModel) {
-          const prevProf = parseModelCacheProfile(lastTokenEvent.model);
+          const prevProf = parseModelCacheProfile(lastTokenEvent.model, idleTtlOverrides);
           dropReason = (prevProf.family && prevProf.family === currProf.family) ? 'thinking_switch' : 'model_switch';
           dropPrevModel = lastTokenEvent.model;
         } else if (sawSettingsChangeSinceLastToken) {
           dropReason = 'settings_change';
         } else if (dropGapSec !== null && dropGapSec >= 43200 && currProf.isGemini4) {
           dropReason = 'ssd_ttl_expired';
-        } else if (dropGapSec !== null && dropGapSec >= 180) {
+        } else if (dropGapSec !== null && dropGapSec >= currProf.idleTtlSec) {
           dropReason = 'idle_ttl';
         } else if (sawErrorSinceLastToken) {
           dropReason = 'after_error';
-        } else if (dropGapSec !== null && dropGapSec < 180) {
+        } else if (dropGapSec !== null && dropGapSec < currProf.idleTtlSec) {
           dropReason = contextTotal >= 200000 ? 'short_gap_high_ctx' : 'short_gap';
         } else {
           dropReason = 'unknown';
@@ -532,6 +544,7 @@ function parseConversation(id) {
       dropReason,
       cacheNote,
       cacheDiscountPct: currProf.discountPct,
+      idleTtlSec: currProf.idleTtlSec,
       dropGapSec,
       dropPrevModel,
       afterCompaction,
@@ -963,6 +976,7 @@ export const DEFAULT_AUTO_COMPACT = {
   effectiveThresholdK: 180,
   effectiveThresholdReason: 'Auto-calculated by model & recent history',
   modelThresholds: {},
+  modelIdleTtlSec: {},
   idleSeconds: 120,
   cooldownSeconds: 120,
   mode: 'auto_handoff', // 'auto_handoff' | 'ui_send' | 'toast_confirm' | 'hook_block'
@@ -1052,6 +1066,9 @@ function loadAutoCompactConfig() {
         ...parsed,
         modelThresholds: parsed.modelThresholds && typeof parsed.modelThresholds === 'object' && !Array.isArray(parsed.modelThresholds)
           ? parsed.modelThresholds
+          : {},
+        modelIdleTtlSec: parsed.modelIdleTtlSec && typeof parsed.modelIdleTtlSec === 'object' && !Array.isArray(parsed.modelIdleTtlSec)
+          ? parsed.modelIdleTtlSec
           : {},
         history: Array.isArray(parsed.history) ? parsed.history.slice(0, 20) : [],
       };
@@ -3032,6 +3049,20 @@ export function updateAutoCompactConfig(body = {}) {
   }
   if (body.idleGuardMaxPerHour !== undefined) {
     autoCompactConfig.idleGuardMaxPerHour = Math.max(1, Math.min(30, Number(body.idleGuardMaxPerHour) || 6));
+  }
+  if (body.modelIdleTtlSec && typeof body.modelIdleTtlSec === 'object' && !Array.isArray(body.modelIdleTtlSec)) {
+    const cleaned = {};
+    for (const [k, v] of Object.entries(body.modelIdleTtlSec)) {
+      const key = String(k || '').trim();
+      const sec = Math.round(Number(v));
+      if (key && Number.isFinite(sec) && sec >= 30 && sec <= 3600) {
+        cleaned[key] = sec;
+      }
+    }
+    if (JSON.stringify(cleaned) !== JSON.stringify(autoCompactConfig.modelIdleTtlSec || {})) {
+      autoCompactConfig.modelIdleTtlSec = cleaned;
+      parseCache.clear();
+    }
   }
   if (typeof body.rtkPath === 'string') {
     const nextPath = body.rtkPath.trim().replace(/^["']|["']$/g, '').slice(0, 260);
