@@ -1,0 +1,44 @@
+{
+  "name": "@fablefatale/antigravity-context-monitor",
+  "version": "1.8.34",
+  "description": "Antigravity left-sidebar MCP App, sidecar dashboard & PreInvocation context-guard hook for Gemini context compaction (CHECKPOINT), prefix cache hit rate, dynamic threshold advice, and Toast/Auto-Compact automation.",
+  "license": "MIT",
+  "author": {
+    "name": "FableFatale",
+    "url": "https://github.com/FableFatale"
+  },
+  "homepage": "https://github.com/FableFatale/antigravity-context-monitor",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/FableFatale/antigravity-context-monitor.git"
+  },
+  "bugs": {
+    "url": "https://github.com/FableFatale/antigravity-context-monitor/issues"
+  },
+  "keywords": [
+    "antigravity",
+    "antigravity-plugin",
+    "mcp",
+    "context-monitor",
+    "gemini",
+    "prefix-cache",
+    "auto-handoff"
+  ],
+  "files": [
+    "plugin.json",
+    "hooks.json",
+    "mcp_config.json",
+    "README.md",
+    "LICENSE",
+    "assets/",
+    "hooks/",
+    "mcp/package.json",
+    "mcp/package-lock.json",
+    "mcp/server.mjs",
+    "sidecars/",
+    "skills/"
+  ],
+  "publishConfig": {
+    "registry": "https://npm.pkg.github.com"
+  }
+}

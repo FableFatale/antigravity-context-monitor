@@ -1,0 +1,40 @@
+name: Publish GitHub Package
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  publish-npm:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js for GitHub Packages
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          registry-url: 'https://npm.pkg.github.com'
+          scope: '@fablefatale'
+
+      - name: Verify version parity between package.json and plugin.json
+        run: |
+          node -e "
+            const pkg = require('./package.json');
+            const plugin = require('./plugin.json');
+            if (pkg.version !== plugin.version) {
+              throw new Error('Version mismatch: package.json=' + pkg.version + ' vs plugin.json=' + plugin.version);
+            }
+            console.log('Verified version parity:', pkg.version);
+          "
+
+      - name: Publish package to GitHub Packages
+        run: npm publish
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
