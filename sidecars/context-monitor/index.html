@@ -1698,7 +1698,7 @@ const I18N = {
     stateOver: 'Over Threshold',
     stateWarn: 'Approaching',
     stateHealthy: 'Healthy',
-    heroHint: (modeLbl, soft, ceil) => `${modeLbl} · Warning ${soft} · Ceiling ${ceil}`,
+    heroHint: (modeLbl, soft, inst, conv, free) => `${modeLbl} · Warn ${soft} · Instructions ${inst} · Chat ${conv} · Free ${free}`,
     modeLblAuto: 'Auto Threshold',
     modeLblNext: 'One-Time Manual',
     modeLblLock: 'Locked Manual',
@@ -1975,7 +1975,7 @@ const I18N = {
     stateOver: '已超阈值',
     stateWarn: '接近阈值',
     stateHealthy: '健康',
-    heroHint: (modeLbl, soft, ceil) => `${modeLbl} · 软预警 ${soft} · 实测上限 ${ceil}`,
+    heroHint: (modeLbl, soft, inst, conv, free) => `${modeLbl} · 软预警 ${soft} · 指令与工具 ${inst} · 对话 ${conv} · 剩余 ${free}`,
     modeLblAuto: '自动阈值',
     modeLblNext: '下次手动阈值',
     modeLblLock: '锁定手动阈值',
@@ -2252,7 +2252,7 @@ const I18N = {
     stateOver: 'しきい値超過',
     stateWarn: '警告域',
     stateHealthy: '良好',
-    heroHint: (modeLbl, soft, ceil) => `${modeLbl} · 早期警告 ${soft} · 実測上限 ${ceil}`,
+    heroHint: (modeLbl, soft, inst, conv, free) => `${modeLbl} · 早期警告 ${soft} · 指示/ツール ${inst} · 会話 ${conv} · 空き ${free}`,
     modeLblAuto: '自動しきい値',
     modeLblNext: '次回手動しきい値',
     modeLblLock: '固定しきい値',
@@ -2529,7 +2529,7 @@ const I18N = {
     stateOver: 'Seuil dépassé',
     stateWarn: 'Proche du seuil',
     stateHealthy: 'Sain',
-    heroHint: (modeLbl, soft, ceil) => `${modeLbl} · Alerte ${soft} · Plafond ${ceil}`,
+    heroHint: (modeLbl, soft, inst, conv, free) => `${modeLbl} · Alerte ${soft} · Instructions ${inst} · Chat ${conv} · Libre ${free}`,
     modeLblAuto: 'Seuil auto',
     modeLblNext: 'Seuil manuel unique',
     modeLblLock: 'Seuil verrouillé',
@@ -2806,7 +2806,7 @@ const I18N = {
     stateOver: 'Überschritten',
     stateWarn: 'Vorwarnung',
     stateHealthy: 'Gesund',
-    heroHint: (modeLbl, soft, ceil) => `${modeLbl} · Warnung ${soft} · Limit ${ceil}`,
+    heroHint: (modeLbl, soft, inst, conv, free) => `${modeLbl} · Warnung ${soft} · Anweisungen ${inst} · Chat ${conv} · Frei ${free}`,
     modeLblAuto: 'Auto-Schwelle',
     modeLblNext: 'Einmalig manuell',
     modeLblLock: 'Manuell gesperrt',
@@ -3614,11 +3614,19 @@ function renderAutoCompact(d) {
     modelPill.style.display = 'none';
   }
 
-  document.getElementById('heroCurrentVal').textContent = curTokens > 0 ? fmtNum(curTokens) : '0';
+  const ctxWindow = target?.contextWindow || fallbackW?.contextWindow || 512000;
+  const winPct = ctxWindow > 0 ? Math.min(100, Math.round((curTokens / ctxWindow) * 100)) : 0;
+  const instTokens = target?.instructionsTokens || 0;
+  const convTokens = target?.conversationTokens ?? Math.max(0, curTokens - instTokens);
+  const freeTokens = target?.freeTokens ?? Math.max(0, ctxWindow - curTokens);
+
+  document.getElementById('heroCurrentVal').textContent = curTokens > 0
+    ? `${fmtNum(curTokens)} / ${fmtNum(ctxWindow)} (${winPct}%)`
+    : `0 / ${fmtNum(ctxWindow)} (0%)`;
   document.getElementById('heroThreshVal').textContent = fmtNum(threshTokens);
 
   const softWarn = adv.softWarn || Math.round(threshTokens * 0.78);
-  const ceiling = Math.max(adv.observedCeiling || 280000, threshTokens * 1.25, curTokens * 1.05, 100000);
+  const ceiling = Math.max(ctxWindow, threshTokens * 1.1, curTokens * 1.05, 100000);
   const fillPct = Math.min(100, Math.max(0, (curTokens / ceiling) * 100));
   const softPct = Math.min(96, Math.max(4, (softWarn / ceiling) * 100));
   const threshPct = Math.min(96, Math.max(6, (threshTokens / ceiling) * 100));
@@ -3662,7 +3670,7 @@ function renderAutoCompact(d) {
   }
 
   const modeLabel = tMode === 'auto' ? dict.modeLblAuto : (tMode === 'manual_next' ? dict.modeLblNext : dict.modeLblLock);
-  document.getElementById('heroHint').textContent = dict.heroHint(modeLabel, fmtNum(softWarn), fmtNum(adv.observedCeiling || ceiling));
+  document.getElementById('heroHint').textContent = dict.heroHint(modeLabel, fmtNum(softWarn), fmtNum(instTokens), fmtNum(convTokens), fmtNum(freeTokens));
   document.getElementById('heroModeLine').textContent = dict.heroActionLine(dict.modeShort[cfg.mode] || cfg.mode);
 
   const lastResultText = cfg.lastTriggeredStatus

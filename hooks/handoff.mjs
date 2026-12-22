@@ -1000,6 +1000,7 @@ async function main() {
   const oldTitle = ann.title || currentConv.state?.summary || convId.slice(0, 8);
   const rawProjectId = envProjectId || meta.projectId || '';
   const projectId = rawProjectId && rawProjectId !== 'outside-of-project' ? rawProjectId : '';
+  const environmentId = projectId && meta.environmentId ? String(meta.environmentId).trim() : '';
 
   const summary = parseTranscript(convId);
   const sideQuestions = parseSideQuestions(convId);
@@ -1116,6 +1117,7 @@ async function main() {
 
   promptLines.push(
     '',
+    'NOTE ON PERMISSION MODE: Antigravity `ConversationService/CreateConversation` does not accept a per-conversation execution/review policy parameter (e.g. Turbo vs Request Review), so newly handed-off conversations start with the IDE global default permission mode. Remind the user briefly only if they ask or hit unexpected review prompts.',
     'IMPORTANT: Re-read any modified/inspected file via read_file before quoting exact line numbers or applying edits. When the user refers to previous suggestions/proposals ("上一轮建议", "all items", etc.), check EVERY item in "## Last Substantive Assistant Reply" (and read the cited transcript line if truncated) rather than relying only on the short brief.',
     'Acknowledge receipt of this handoff briefly and wait for the user to continue.'
   );
@@ -1127,12 +1129,14 @@ async function main() {
     prompt: [{ text: promptLines.join('\n') }],
   };
   if (projectId) createBody.projectId = projectId;
+  if (environmentId) createBody.environmentId = environmentId;
 
   if (dryRun) {
     console.log(JSON.stringify({
       dryRun: true,
       convId,
       projectId: projectId || 'outside-of-project',
+      environmentId: environmentId || '',
       targetModel,
       newTitle,
       archiveOld,

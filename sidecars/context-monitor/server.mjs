@@ -20,7 +20,7 @@ const CONV_DB_DIR = join(APP_DATA, 'conversations');
 const PLUGIN_DATA_DIR = join(APP_DATA, 'plugin_data', 'context-monitor');
 const HANDOFF_AUDIT_PATH = join(PLUGIN_DATA_DIR, 'handoff-audit.jsonl');
 const PARSE_CACHE_PATH = join(PLUGIN_DATA_DIR, 'transcript-cache-v1.json');
-const PARSE_CACHE_VERSION = 4;
+const PARSE_CACHE_VERSION = 5;
 const ID_RE = /^[0-9a-f-]{8,}$/i;
 const COMPACT_THRESHOLD = 256000;
 const MODEL_RE = /\b((?:gemini-(?:\d|helium|carbon|neon|hydrogen|argon|pro|flash|ultra|exp)|claude-|gpt-|o[134]-)[a-z0-9._-]+)\b/gi;
@@ -304,8 +304,12 @@ function parseModelCacheProfile(modelName, idleTtlOverrides = null) {
   const isGemini25 = /\bgemini[\s-]*2\.5\b/i.test(raw);
   const isHelium = /\bhelium\b/i.test(raw);
   const isClaude = /\bclaude\b/i.test(raw);
+  const isGpt = /\b(?:gpt|o[134])\b/i.test(raw);
   const minFloor = (isGemini4 || isGemini3) ? 4096 : (isGemini25 ? 2048 : 4096);
   const discountPct = isGemini4 ? 95 : ((isGemini3 || isGemini25) ? 90 : 75);
+  const contextWindow = (isGemini4 || isGemini3 || isGemini25 || isHelium)
+    ? 512000
+    : (isClaude ? 200000 : (isGpt ? 128000 : 512000));
   let family = raw;
   let thinking = '';
   const parenMatch = raw.match(/^(.*?)\s*\((Low|Medium|High|XHigh|Minimal|Max|Thinking)\)\s*$/i);
@@ -328,7 +332,7 @@ function parseModelCacheProfile(modelName, idleTtlOverrides = null) {
       idleTtlSec = Math.round(num);
     }
   }
-  return { family: familyLower, thinking: thinking.toLowerCase(), isGemini4, isGemini3, isGemini25, isHelium, isClaude, minFloor, discountPct, idleTtlSec };
+  return { family: familyLower, thinking: thinking.toLowerCase(), isGemini4, isGemini3, isGemini25, isHelium, isClaude, minFloor, discountPct, idleTtlSec, contextWindow };
 }
 
 // Official Gemini Developer API paid-tier standard input pricing (<= 200K prompt tier, USD per 1M tokens)
@@ -384,6 +388,8 @@ function parseConversation(id) {
   let sawSettingsChangeSinceLastToken = false;
   let isAutoHandoffConv = false;
   let tokenStepCount = 0;
+  let firstUserInputChars = 0;
+  let instructionsTokens = 0;
   let lastTokenEvent = null;
   const runningTaskIds = new Set();
 
@@ -430,6 +436,7 @@ function parseConversation(id) {
       }
     }
     if (!title && obj.type === 'USER_INPUT' && typeof obj.content === 'string') {
+      firstUserInputChars = obj.content.length;
       if (obj.content.includes('[Auto-Handoff Summary from conversation')) {
         isAutoHandoffConv = true;
       }
@@ -468,6 +475,10 @@ function parseConversation(id) {
     const currProf = parseModelCacheProfile(resolvedStepModel, idleTtlOverrides);
     if (hasTokens && !isCheckpoint) {
       tokenStepCount++;
+      if (tokenStepCount === 1 && contextTotal > 0) {
+        const estFirstUserTokens = Math.round(firstUserInputChars / 3.5);
+        instructionsTokens = Math.max(0, Math.min(contextTotal, contextTotal - estFirstUserTokens));
+      }
       afterCompaction = sawCheckpointSinceLastToken;
       if (!afterCompaction && lastTokenEvent && lastTokenEvent.cacheRead > 10000 && cacheRead < lastTokenEvent.cacheRead * 0.5) {
         cacheDrop = true;
@@ -575,6 +586,7 @@ function parseConversation(id) {
     lastRawType,
     lastRawToolCalls,
     runningTasksCount: runningTaskIds.size,
+    instructionsTokens,
     events,
   };
   parseCache.set(id, { mtimeMs: st.mtimeMs, size: st.size, data });
@@ -1727,11 +1739,23 @@ export function selectActiveWatermark(
       ? (lsState === 'RUN_STATE_RUNNING' || lsState === 'RUN_STATE_CANCELLING')
       : Boolean(c.transcriptBusy || hookBusy);
     const liveTokens = lastEv.liveContextTokens ?? lastEv.contextTotal;
+    const wmModel = lastEv.model || c.model || 'unknown';
+    const wmProf = parseModelCacheProfile(wmModel, typeof autoCompactConfig !== 'undefined' ? autoCompactConfig?.modelIdleTtlSec : null);
+    const contextWindow = wmProf.contextWindow || 512000;
+    const instTokens = Math.min(liveTokens, c.instructionsTokens || 0);
+    const convTokens = Math.max(0, liveTokens - instTokens);
+    const freeTokens = Math.max(0, contextWindow - liveTokens);
+    const windowUsedPct = contextWindow > 0 ? Math.min(100, Math.round((liveTokens / contextWindow) * 100)) : 0;
     candidates.push({
       convId: c.id,
       convTitle: c.title,
-      model: lastEv.model || c.model || 'unknown',
+      model: wmModel,
       contextTotal: liveTokens,
+      contextWindow,
+      instructionsTokens: instTokens,
+      conversationTokens: convTokens,
+      freeTokens,
+      windowUsedPct,
       preCompactTokens: lastEv.type === 'CHECKPOINT' ? lastEv.contextTotal : 0,
       justCompacted: lastEv.type === 'CHECKPOINT',
       agentBusy,
