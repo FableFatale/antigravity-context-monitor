@@ -75,6 +75,11 @@ function normalizeModelName(raw) {
     const fam = gemMatch[2].charAt(0).toUpperCase() + gemMatch[2].slice(1);
     return `Gemini ${ver} ${fam}${formatTier(gemMatch[3])}`;
   }
+  const gemCodenameMatch = low.match(/^gemini-(helium|carbon|neon|hydrogen|argon|pro|flash|ultra)(?:-tiered)?(?:-(xhigh|high|medium|low|thinking|preview))?(?:-[a-z0-9]{1,3})?$/);
+  if (gemCodenameMatch) {
+    const fam = gemCodenameMatch[1].charAt(0).toUpperCase() + gemCodenameMatch[1].slice(1);
+    return `Gemini ${fam}${formatTier(gemCodenameMatch[2])}`;
+  }
   const claudeMatch = low.match(/^claude-([a-z]+)-(\d+)(?:[.-](\d+))?(?:-(thinking))?(?:-(xhigh|high|medium|low))?$/);
   if (claudeMatch) {
     const fam = claudeMatch[1].charAt(0).toUpperCase() + claudeMatch[1].slice(1);

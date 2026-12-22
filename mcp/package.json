@@ -1,6 +1,6 @@
 {
   "name": "antigravity-context-monitor-mcp",
-  "version": "1.8.31",
+  "version": "1.8.32",
   "description": "MCP App server for Antigravity Context & Cache Monitor plugin",
   "main": "server.mjs",
   "scripts": {

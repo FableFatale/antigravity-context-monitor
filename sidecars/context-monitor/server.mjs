@@ -20,10 +20,10 @@ const CONV_DB_DIR = join(APP_DATA, 'conversations');
 const PLUGIN_DATA_DIR = join(APP_DATA, 'plugin_data', 'context-monitor');
 const HANDOFF_AUDIT_PATH = join(PLUGIN_DATA_DIR, 'handoff-audit.jsonl');
 const PARSE_CACHE_PATH = join(PLUGIN_DATA_DIR, 'transcript-cache-v1.json');
-const PARSE_CACHE_VERSION = 2;
+const PARSE_CACHE_VERSION = 3;
 const ID_RE = /^[0-9a-f-]{8,}$/i;
 const COMPACT_THRESHOLD = 256000;
-const MODEL_RE = /\b((?:gemini-(?:\d|pro|flash|ultra|exp)|claude-|gpt-|o[134]-)[a-z0-9._-]+)\b/gi;
+const MODEL_RE = /\b((?:gemini-(?:\d|helium|carbon|neon|hydrogen|argon|pro|flash|ultra|exp)|claude-|gpt-|o[134]-)[a-z0-9._-]+)\b/gi;
 
 const parseCache = new Map();
 let parseCacheLoaded = false;
@@ -236,6 +236,11 @@ function normalizeModelName(raw) {
     const fam = gemMatch[2].charAt(0).toUpperCase() + gemMatch[2].slice(1);
     return `Gemini ${ver} ${fam}${formatTier(gemMatch[3])}`;
   }
+  const gemCodenameMatch = low.match(/^gemini-(helium|carbon|neon|hydrogen|argon|pro|flash|ultra)(?:-tiered)?(?:-(xhigh|high|medium|low|thinking|preview))?(?:-[a-z0-9]{1,3})?$/);
+  if (gemCodenameMatch) {
+    const fam = gemCodenameMatch[1].charAt(0).toUpperCase() + gemCodenameMatch[1].slice(1);
+    return `Gemini ${fam}${formatTier(gemCodenameMatch[2])}`;
+  }
   const claudeMatch = low.match(/^claude-([a-z]+)-(\d+)(?:[.-](\d+))?(?:-(thinking))?(?:-(xhigh|high|medium|low))?$/);
   if (claudeMatch) {
     const fam = claudeMatch[1].charAt(0).toUpperCase() + claudeMatch[1].slice(1);
@@ -294,19 +299,19 @@ function getTranscriptPath(id) {
 function parseModelCacheProfile(modelName) {
   const raw = String(modelName || '').trim();
   const lower = raw.toLowerCase();
-  const isGemini4 = /\bgemini[\s-]*4\b/i.test(raw);
+  const isGemini4 = /\bgemini[\s-]*4\b/i.test(raw) || /\bgemini[\s-]*(?:helium|carbon|neon|hydrogen|argon)\b/i.test(raw);
   const isGemini3 = /\bgemini[\s-]*3(?:\.\d+)?\b/i.test(raw);
   const isGemini25 = /\bgemini[\s-]*2\.5\b/i.test(raw);
   const minFloor = (isGemini4 || isGemini3) ? 4096 : (isGemini25 ? 2048 : 4096);
   const discountPct = isGemini4 ? 95 : ((isGemini3 || isGemini25) ? 90 : 75);
   let family = raw;
   let thinking = '';
-  const parenMatch = raw.match(/^(.*?)\s*\((Low|Medium|High|Minimal|Max|Thinking)\)\s*$/i);
+  const parenMatch = raw.match(/^(.*?)\s*\((Low|Medium|High|XHigh|Minimal|Max|Thinking)\)\s*$/i);
   if (parenMatch) {
     family = parenMatch[1].trim();
     thinking = parenMatch[2].trim();
   } else {
-    const dashMatch = lower.match(/^(.*?)-(low|medium|high|minimal|max)$/);
+    const dashMatch = lower.match(/^(.*?)-(low|medium|high|xhigh|minimal|max)$/);
     if (dashMatch) {
       family = dashMatch[1].trim();
       thinking = dashMatch[2].trim();
@@ -324,7 +329,7 @@ export function estimateModelCacheSavings(modelName, cacheReadTokens) {
   let discountPct = 0;
   let isGemini4 = false;
 
-  if (/\bgemini[\s-]*4\b/.test(raw)) {
+  if (/\bgemini[\s-]*4\b/.test(raw) || /\bgemini[\s-]*(?:carbon|argon|neon|hydrogen)\b/.test(raw)) {
     isGemini4 = true;
     discountPct = 95;
     if (/\b(carbon|argon)\b/.test(raw)) inputPerM = 4.0;
