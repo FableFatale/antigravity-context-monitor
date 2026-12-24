@@ -2397,14 +2397,17 @@ try {
     (outObj.decision === undefined || outObj.decision === 'allow') &&
     outObj.overwrite &&
     typeof outObj.overwrite.CommandLine === 'string' &&
-    /^rtk(?:\\.exe)?\\s+/i.test(outObj.overwrite.CommandLine.trim())
+    outObj.overwrite.CommandLine.trim()
   ) {
+    const rewritten = outObj.overwrite.CommandLine.trim();
     const existing = Array.isArray(outObj.permissionOverrides)
       ? outObj.permissionOverrides
       : [];
-    if (!existing.includes('command(rtk)')) {
-      outObj.permissionOverrides = [...existing, 'command(rtk)'];
+    const merged = [...existing];
+    for (const rule of [\`command(\${rewritten})\`, 'command(rtk)']) {
+      if (!merged.includes(rule)) merged.push(rule);
     }
+    outObj.permissionOverrides = merged;
   }
 
   process.stdout.write(JSON.stringify(outObj));
