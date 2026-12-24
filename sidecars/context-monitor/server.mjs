@@ -2366,7 +2366,52 @@ function getIndexHtml() {
   return cachedHtml;
 }
 
-const RTK_PLUGIN_PATH = join(homedir(), '.gemini', 'config', 'plugins', 'rtk', 'plugin.json');
+const RTK_PLUGIN_DIR = join(homedir(), '.gemini', 'config', 'plugins', 'rtk');
+const RTK_PLUGIN_PATH = join(RTK_PLUGIN_DIR, 'plugin.json');
+const RTK_HOOKS_PATH = join(RTK_PLUGIN_DIR, 'hooks.json');
+const RTK_HOOK_WRAPPER_PATH = join(RTK_PLUGIN_DIR, 'hooks', 'rtk-hook.mjs');
+const RTK_HOOK_WRAPPER_CMD = 'node ./hooks/rtk-hook.mjs';
+const RTK_HOOK_WRAPPER_SOURCE = `#!/usr/bin/env node
+import fs from 'node:fs';
+import { spawnSync } from 'node:child_process';
+
+const FALLBACK_ALLOW = '{"decision":"allow"}';
+
+try {
+  const rawInput = fs.readFileSync(0, 'utf8');
+  const res = spawnSync('rtk', ['hook', 'antigravity'], {
+    input: rawInput,
+    encoding: 'utf8',
+    windowsHide: true,
+  });
+
+  if (res.error || !res.stdout || !res.stdout.trim()) {
+    process.stdout.write(FALLBACK_ALLOW);
+    process.exit(0);
+  }
+
+  const outObj = JSON.parse(res.stdout.trim());
+  if (
+    outObj &&
+    typeof outObj === 'object' &&
+    (outObj.decision === undefined || outObj.decision === 'allow') &&
+    outObj.overwrite &&
+    typeof outObj.overwrite.CommandLine === 'string' &&
+    /^rtk(?:\\.exe)?\\s+/i.test(outObj.overwrite.CommandLine.trim())
+  ) {
+    const existing = Array.isArray(outObj.permissionOverrides)
+      ? outObj.permissionOverrides
+      : [];
+    if (!existing.includes('command(rtk)')) {
+      outObj.permissionOverrides = [...existing, 'command(rtk)'];
+    }
+  }
+
+  process.stdout.write(JSON.stringify(outObj));
+} catch {
+  process.stdout.write(FALLBACK_ALLOW);
+}
+`;
 const RTK_CACHE_TTL_MS = 30 * 1000;
 const RTK_MISS_TTL_MS = 60 * 1000;
 const rtkCache = {
@@ -2379,6 +2424,47 @@ const rtkCache = {
   lastUpdatedAt: 0,
 };
 let rtkAutoInitAttempted = false;
+let rtkHookPatchedOnce = false;
+
+function ensureRtkPermissionOverrideHook() {
+  if (!existsSync(RTK_PLUGIN_PATH) || !existsSync(RTK_HOOKS_PATH)) {
+    return { ok: false, patched: false };
+  }
+  try {
+    mkdirSync(dirname(RTK_HOOK_WRAPPER_PATH), { recursive: true });
+    const prevWrapper = existsSync(RTK_HOOK_WRAPPER_PATH)
+      ? readFileSync(RTK_HOOK_WRAPPER_PATH, 'utf8')
+      : '';
+    if (prevWrapper !== RTK_HOOK_WRAPPER_SOURCE) {
+      writeFileSync(RTK_HOOK_WRAPPER_PATH, RTK_HOOK_WRAPPER_SOURCE, 'utf8');
+    }
+
+    const rawHooks = readFileSync(RTK_HOOKS_PATH, 'utf8');
+    const parsed = JSON.parse(rawHooks);
+    let patched = false;
+    for (const cfg of Object.values(parsed || {})) {
+      const preList = Array.isArray(cfg?.PreToolUse) ? cfg.PreToolUse : [];
+      for (const group of preList) {
+        const handlers = Array.isArray(group?.hooks) ? group.hooks : [];
+        for (const h of handlers) {
+          if (
+            typeof h?.command === 'string' &&
+            /^\s*rtk(?:\.exe)?\s+hook\s+antigravity\b/i.test(h.command)
+          ) {
+            h.command = RTK_HOOK_WRAPPER_CMD;
+            patched = true;
+          }
+        }
+      }
+    }
+    if (patched) {
+      writeFileSync(RTK_HOOKS_PATH, JSON.stringify(parsed, null, 2) + '\n', 'utf8');
+    }
+    return { ok: true, patched };
+  } catch {
+    return { ok: false, patched: false };
+  }
+}
 
 const rtkInstallState = {
   running: false,
@@ -2493,6 +2579,9 @@ function refreshRtkStatsAsync(force = false) {
         if (rtkCache.installed && !rtkCache.pluginInstalled && !rtkAutoInitAttempted) {
           rtkAutoInitAttempted = true;
           initRtkAntigravityPlugin(rtkBin).catch(() => {});
+        } else if (rtkCache.installed && rtkCache.pluginInstalled && !rtkHookPatchedOnce) {
+          rtkHookPatchedOnce = true;
+          ensureRtkPermissionOverrideHook();
         }
       }
     }
@@ -2502,11 +2591,15 @@ function refreshRtkStatsAsync(force = false) {
 export async function initRtkAntigravityPlugin(rtkBin = '') {
   if (existsSync(RTK_PLUGIN_PATH)) {
     rtkCache.pluginInstalled = true;
+    const patchRes = ensureRtkPermissionOverrideHook();
     return {
       ok: true,
       alreadyInitialized: true,
       initialized: true,
-      message: 'Antigravity RTK plugin already configured',
+      hookPatched: patchRes.patched,
+      message: patchRes.patched
+        ? 'Antigravity RTK plugin already configured (patched Windows permissionOverrides hook)'
+        : 'Antigravity RTK plugin already configured',
     };
   }
   const bin = String(rtkBin || '').trim() || findKnownRtkBinary() || 'rtk';
@@ -2518,11 +2611,15 @@ export async function initRtkAntigravityPlugin(rtkBin = '') {
   const initialized = existsSync(RTK_PLUGIN_PATH);
   rtkCache.pluginInstalled = initialized;
   if (initialized) {
+    const patchRes = ensureRtkPermissionOverrideHook();
     return {
       ok: true,
       alreadyInitialized: false,
       initialized: true,
-      message: 'Initialized Antigravity RTK plugin',
+      hookPatched: patchRes.patched,
+      message: patchRes.patched
+        ? 'Initialized Antigravity RTK plugin with permissionOverrides hook'
+        : 'Initialized Antigravity RTK plugin',
     };
   }
   const errSnippet = (res.stderr || res.stdout || res.error || 'rtk init failed')
@@ -2554,9 +2651,7 @@ export async function installRtkCli() {
         saveAutoCompactConfig(autoCompactConfig);
         try { autoCompactConfigMtime = statSync(AUTO_COMPACT_PATH).mtimeMs; } catch {}
       }
-      const initRes = existsSync(RTK_PLUGIN_PATH)
-        ? { ok: true, alreadyInitialized: true, initialized: true }
-        : await initRtkAntigravityPlugin(existing);
+      const initRes = await initRtkAntigravityPlugin(existing);
       const pluginInitialized = Boolean(initRes?.initialized || initRes?.alreadyInitialized);
       rtkCache.checkedAt = 0;
       refreshRtkStatsAsync(true);
@@ -2659,9 +2754,7 @@ export async function installRtkCli() {
       saveAutoCompactConfig(autoCompactConfig);
       try { autoCompactConfigMtime = statSync(AUTO_COMPACT_PATH).mtimeMs; } catch {}
     }
-    const initRes = existsSync(RTK_PLUGIN_PATH)
-      ? { ok: true, alreadyInitialized: true, initialized: true }
-      : await initRtkAntigravityPlugin(detected || 'rtk');
+    const initRes = await initRtkAntigravityPlugin(detected || 'rtk');
     const pluginInitialized = Boolean(initRes?.initialized || initRes?.alreadyInitialized);
     rtkCache.checkedAt = 0;
     refreshRtkStatsAsync(true);

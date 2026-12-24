@@ -1,6 +1,6 @@
 {
   "name": "@fablefatale/antigravity-context-monitor",
-  "version": "1.8.34",
+  "version": "1.8.35",
   "description": "Antigravity left-sidebar MCP App, sidecar dashboard & PreInvocation context-guard hook for Gemini context compaction (CHECKPOINT), prefix cache hit rate, dynamic threshold advice, and Toast/Auto-Compact automation.",
   "license": "MIT",
   "author": {
