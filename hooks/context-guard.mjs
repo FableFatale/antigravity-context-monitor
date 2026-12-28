@@ -678,6 +678,18 @@ function main() {
       process.stdout.write('{}');
       return;
     }
+    // Defer mid-turn handoff while safely below the hard compaction safety cap so the agent
+    // finishes answering the current user turn and settling short background tasks first.
+    const invocationNum = Number(payload.invocationNum || 0);
+    const midTurnHardCap = Math.min(thresholdTokens + 30000, 235000);
+    if (invocationNum > 0 && snap.contextTotal < midTurnHardCap) {
+      // Undo throttle timestamp so the next turn-start (invocationNum === 0) or cap crossing fires immediately
+      convState.lastWarnAt = lastWarn;
+      state[convId] = convState;
+      saveJson(STATE_PATH, state);
+      process.stdout.write('{}');
+      return;
+    }
     const handoffScript = join(homedir(), '.gemini', 'config', 'plugins', 'context-monitor', 'hooks', 'handoff.mjs').replace(/\\/g, '/');
     const briefFile = join(APP_DATA, 'brain', convId, 'scratch', 'handoff-brief.md').replace(/\\/g, '/');
     const archiveFlag = cfg.handoffArchiveOld !== false ? ' --archive-old' : '';
@@ -692,7 +704,8 @@ function main() {
             systemMessage:
               `[Context Guard · Non-Intrusive Auto-Handoff (${fmtK(snap.contextTotal)} / ${fmtK(thresholdTokens)})]\n` +
               `Active context has reached the compaction threshold. Execute a lossless non-intrusive session handoff once the current atomic step is done:\n` +
-              `1. Write a concise semantic handoff brief to \`${briefFile}\` via \`write_file\` (target total <= 6,000 chars; covering: Core Goal, Key Decisions Made, Pending Proposals / Unexecuted Recommendations, Ruled-Out Options, Active User Constraints, Next Pending Steps, and a REQUIRED \`## Persistent Invariants\` section). IMPORTANT: If the last 1-2 assistant turns presented numbered suggestions, audit checklists, or option lists not yet executed by the user, preserve EVERY item's number and title verbatim under \`## Pending Proposals / Unexecuted Recommendations\` (never collapse a multi-item list into one vague sentence). Size budget: cap \`## 2. Key Decisions Made & Completed Work\` to <= 1,500 chars (keep only the latest 1-2 hops' key milestones; do NOT stack older completed logs across hops — reference the source transcript path for older history). Keep \`## Persistent Invariants\` compact, deduplicated, and lossless with 3 subsections: (a) Runtime & Dependencies (\`cwd\`, \`node_modules\`/venv paths, key commands); (b) Script & Business Invariants (non-negotiable logic rules); (c) Active Data Scope & Hard Boundaries (REQUIRED whenever a task has target date ranges/cutoffs such as \`start\`/\`end\`/\`<= YYYY-MM-DD\`, target entity/shop/account lists, output schemas, or explicit "do not exceed / do not modify" user boundaries — carry verbatim across every hop until explicitly changed by the user).\n` +
+              `0. TURN & TASK SAFETY GUARD: (a) If the user's latest message in this turn has NOT yet received a complete visible answer, preserve the full findings/answer verbatim under \`## 0. Unanswered Current-Turn User Request & Findings (MUST DELIVER IMMEDIATELY)\` in \`handoff-brief.md\` so the new session delivers it immediately instead of dropping it. (b) Do NOT archive this session while a short non-daemon background task is still running; if a long-running background task will be interrupted by handoff, record its exact command and status under \`## Active / Interrupted Background Tasks (MUST CHECK OR RESTART)\` in \`handoff-brief.md\`.\n` +
+              `1. Write a concise semantic handoff brief to \`${briefFile}\` via \`write_file\` (target total <= 6,000 chars; covering: Unanswered Current-Turn Findings if any, Core Goal, Key Decisions Made, Pending Proposals / Unexecuted Recommendations, Ruled-Out Options, Active User Constraints, Next Pending Steps, and a REQUIRED \`## Persistent Invariants\` section). IMPORTANT: If the last 1-2 assistant turns presented numbered suggestions, audit checklists, or option lists not yet executed by the user, preserve EVERY item's number and title verbatim under \`## Pending Proposals / Unexecuted Recommendations\` (never collapse a multi-item list into one vague sentence). Size budget: cap \`## 2. Key Decisions Made & Completed Work\` to <= 1,500 chars (keep only the latest 1-2 hops' key milestones; do NOT stack older completed logs across hops — reference the source transcript path for older history). Keep \`## Persistent Invariants\` compact, deduplicated, and lossless with 3 subsections: (a) Runtime & Dependencies (\`cwd\`, \`node_modules\`/venv paths, key commands); (b) Script & Business Invariants (non-negotiable logic rules); (c) Active Data Scope & Hard Boundaries (REQUIRED whenever a task has target date ranges/cutoffs such as \`start\`/\`end\`/\`<= YYYY-MM-DD\`, target entity/shop/account lists, output schemas, or explicit "do not exceed / do not modify" user boundaries — carry verbatim across every hop until explicitly changed by the user).\n` +
               `2. Run \`node "${handoffScript}" --brief-file "${briefFile}"${archiveFlag}\` via \`run_command\` (which has ANTIGRAVITY_LS_ADDRESS & ANTIGRAVITY_CSRF_TOKEN).\n` +
               `3. Present the returned \`newConvId\` to the user as \`[继续新会话](conversation://<newConvId>)\`.` +
               sideChatNote,

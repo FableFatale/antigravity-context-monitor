@@ -795,6 +795,10 @@ function parseTranscript(convId) {
   const webSearches = new Set();
   const confirmedDecisions = [];
   let pendingAskQuestions = null;
+  let lastRealUserTurnText = '';
+  let hasAssistantReplySinceLastUserTurn = true;
+  let lastRunCommandLine = '';
+  const activeBackgroundTasks = new Map();
 
   for (let lineIdx = 0; lineIdx < lines.length; lineIdx++) {
     const line = lines[lineIdx];
@@ -805,7 +809,29 @@ function parseTranscript(convId) {
       continue;
     }
 
+    if (o.type === 'SYSTEM_MESSAGE' && typeof o.content === 'string') {
+      if (o.content.includes('background tasks have been stopped due to server restart')) {
+        activeBackgroundTasks.clear();
+      } else {
+        const finMatch = o.content.match(/Task id "([^"]+)" finished/i);
+        if (finMatch && finMatch[1]) {
+          activeBackgroundTasks.delete(finMatch[1]);
+        }
+      }
+    }
+
     if (o.type === 'GENERIC' && typeof o.content === 'string') {
+      const bgStartMatch = o.content.match(/Tool is running as a background task with task id:\s*([^\s\r\n]+)/i);
+      if (bgStartMatch && bgStartMatch[1]) {
+        const tid = bgStartMatch[1].trim();
+        const descMatch = o.content.match(/Task Description:\s*([^\r\n]+)/i);
+        const desc = (descMatch && descMatch[1] ? descMatch[1].trim() : lastRunCommandLine || tid).slice(0, 220);
+        activeBackgroundTasks.set(tid, { id: tid, desc });
+      }
+      const taskDoneMatch = o.content.match(/Task:\s*([^\s\r\n]+)\s+Status:\s*(DONE|FAILED|KILLED|CANCELED)/i);
+      if (taskDoneMatch && taskDoneMatch[1]) {
+        activeBackgroundTasks.delete(taskDoneMatch[1].trim());
+      }
       if (pendingAskQuestions && /\bA1:\s*/.test(o.content)) {
         const answers = o.content
           .split(/\r?\n/)
@@ -848,6 +874,8 @@ function parseTranscript(convId) {
             }
           }
         } else {
+          lastRealUserTurnText = reqText.slice(0, 1200);
+          hasAssistantReplySinceLastUserTurn = false;
           const compactReq = reqText.replace(/\s+/g, ' ').slice(0, 200);
           if (compactReq) recentUserTurns.push(compactReq);
         }
@@ -860,6 +888,7 @@ function parseTranscript(convId) {
         lastTokens = (o.input_tokens || 0) + (o.cache_read_tokens || 0);
       }
       if (typeof o.content === 'string' && o.content.trim()) {
+        hasAssistantReplySinceLastUserTurn = true;
         const normalized = o.content.trim().replace(/\r?\n{3,}/g, '\n\n');
         // Keep the latest substantive reply; do not let a tiny acknowledgment overwrite a rich proposal list
         if (normalized.length >= 120 || !lastAssistantConclusion || lastAssistantOrigChars < 200) {
@@ -902,6 +931,8 @@ function parseTranscript(convId) {
           readFiles.delete(p);
           readFiles.set(p, range);
         } else if (name === 'run_command') {
+          const rawCmd = unquoteArg(args.CommandLine).replace(/\s+/g, ' ').trim();
+          if (rawCmd) lastRunCommandLine = rawCmd.slice(0, 220);
           const sum = unquoteArg(args.toolSummary) || unquoteArg(args.CommandLine).split(/\r?\n/)[0].slice(0, 72);
           if (sum) recentCommands.push(sum);
         } else if (name === 'search_web' && args.query) {
@@ -938,6 +969,8 @@ function parseTranscript(convId) {
     .map((e) => e.text);
 
   const rawEditedPaths = [...editedFiles.keys()];
+  const unansweredUserTurn = (!hasAssistantReplySinceLastUserTurn && lastRealUserTurnText) ? lastRealUserTurnText : '';
+  const runningBackgroundTasks = [...activeBackgroundTasks.values()];
   return {
     logPath,
     lastModel,
@@ -945,6 +978,8 @@ function parseTranscript(convId) {
     userTurns,
     handoffChain,
     recentUserTurns: recentUserTurns.slice(-4),
+    unansweredUserTurn,
+    runningBackgroundTasks,
     lastAssistantConclusion,
     lastAssistantLine,
     lastAssistantOrigChars,
@@ -1115,11 +1150,31 @@ async function main() {
     promptLines.push(`- Recent errors / blockers (${summary.recentErrors.length}):\n  ${summary.recentErrors.join('\n  ')}`);
   }
 
+  if (summary.unansweredUserTurn) {
+    promptLines.push(
+      '',
+      '## Unanswered User Request From Source Session (MUST ADDRESS IMMEDIATELY)',
+      summary.unansweredUserTurn
+    );
+  }
+  if (summary.runningBackgroundTasks && summary.runningBackgroundTasks.length > 0) {
+    promptLines.push(
+      '',
+      `## Background Tasks Active at Handoff Time (${summary.runningBackgroundTasks.length} — LIKELY INTERRUPTED BY ARCHIVE)`,
+      ...summary.runningBackgroundTasks.map((t) => `- ${t.id}: ${t.desc}`)
+    );
+  }
+
+  const needsImmediateAction = Boolean(
+    summary.unansweredUserTurn || (summary.runningBackgroundTasks && summary.runningBackgroundTasks.length > 0)
+  );
   promptLines.push(
     '',
     'NOTE ON PERMISSION MODE: Antigravity `ConversationService/CreateConversation` does not accept a per-conversation execution/review policy parameter (e.g. Turbo vs Request Review), so newly handed-off conversations start with the IDE global default permission mode. Remind the user briefly only if they ask or hit unexpected review prompts.',
     'IMPORTANT: Re-read any modified/inspected file via read_file before quoting exact line numbers or applying edits. When the user refers to previous suggestions/proposals ("上一轮建议", "all items", etc.), check EVERY item in "## Last Substantive Assistant Reply" (and read the cited transcript line if truncated) rather than relying only on the short brief.',
-    'Acknowledge receipt of this handoff briefly and wait for the user to continue.'
+    needsImmediateAction
+      ? 'ACTION REQUIRED (DO NOT JUST ACKNOWLEDGE AND WAIT): The source session handed off before replying to the user\'s latest request and/or while background tasks were still running. In your VERY FIRST response, immediately answer/complete the unanswered user request and check or restart any interrupted background tasks listed above.'
+      : 'Acknowledge receipt of this handoff briefly and wait for the user to continue.'
   );
 
   const createBody = {
@@ -1146,6 +1201,8 @@ async function main() {
       sideQuestionIds: sideQuestions.map((sq) => sq.id),
       handoffChain: summary.handoffChain,
       recentUserTurnsCount: summary.recentUserTurns.length,
+      hasUnansweredUserTurn: Boolean(summary.unansweredUserTurn),
+      runningBackgroundTasksCount: (summary.runningBackgroundTasks || []).length,
       hasAssistantConclusion: Boolean(summary.lastAssistantConclusion),
       lastAssistantChars: summary.lastAssistantConclusion.length,
       lastAssistantOrigChars: summary.lastAssistantOrigChars,
