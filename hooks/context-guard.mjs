@@ -495,6 +495,10 @@ function main() {
   const VALID_MODES = new Set(['ui_send', 'toast_confirm', 'hook_block', 'auto_handoff']);
   const mode = VALID_MODES.has(cfg.mode) ? cfg.mode : 'auto_handoff';
   const pct = Math.round((snap.contextTotal / thresholdTokens) * 100);
+  const observedCeiling = Number(modelEntry?.observedCeiling || 0);
+  const ceilingNote = observedCeiling > thresholdTokens
+    ? `, ${Math.round((snap.contextTotal / observedCeiling) * 100)}% of ${fmtK(observedCeiling)} model ceiling`
+    : '';
   const curStr = fmtK(snap.contextTotal);
   const thStr = fmtK(thresholdTokens);
   const hitStr = `${snap.hitRate}%`;
@@ -539,9 +543,9 @@ function main() {
         {
           systemMessage: {
             systemMessage:
-              `[Context & Cache Monitor · Tiered Subagent Offloading (${curStr} / ${thStr}, ${pct}% of threshold, cache hit ${hitStr})] ` +
+              `[Context & Cache Monitor · Tiered Subagent Offloading (${curStr} / ${thStr}, ${pct}% of threshold${ceilingNote}, cache hit ${hitStr})] ` +
               `Active context has entered the Soft Warning zone (70%-99% of compaction threshold). To preserve the main thread's prefix cache and avoid premature compaction: ` +
-              `(1) Delegate multi-file searches, broad codebase exploration, or verbose test/build runs to \`invoke_subagent\` (\`research\` for read-only surveys, \`self\` for isolated sub-tasks) so bulky tool outputs stay in the subagent's isolated window and only a concise summary returns here; once a one-shot \`research\`/\`self\` subagent finishes and returns its result, immediately dispose of it via \`manage_subagents({ Action: "kill", ConversationIds: ["<id>"] })\` (leave \`browser\` subagents idle if follow-ups are expected). ` +
+              `(1) Delegate multi-file searches, broad codebase exploration, or verbose test/build runs to non-interactive \`invoke_subagent\` workers (\`research\` with \`Model: "flash"\` for lightweight read-only surveys, \`self\` for isolated write/test sub-tasks) with an explicit concise output budget so bulky tool outputs stay in the subagent's isolated window and only a compact summary returns here; once a one-shot \`research\`/\`self\` subagent finishes and returns its result, immediately dispose of it via \`manage_subagents({ Action: "kill", ConversationIds: ["<id>"] })\` (leave \`browser\` subagents idle if follow-ups are expected). ` +
               `(2) When reading files directly in the main thread, always pass narrow \`StartLine\`/\`EndLine\` ranges.` +
               outputBudgetNote,
           },
@@ -702,7 +706,7 @@ function main() {
         {
           systemMessage: {
             systemMessage:
-              `[Context Guard · Non-Intrusive Auto-Handoff (${fmtK(snap.contextTotal)} / ${fmtK(thresholdTokens)})]\n` +
+              `[Context Guard · Non-Intrusive Auto-Handoff (${fmtK(snap.contextTotal)} / ${fmtK(thresholdTokens)}${ceilingNote})]\n` +
               `Active context has reached the compaction threshold. Execute a lossless non-intrusive session handoff once the current atomic step is done:\n` +
               `0. TURN & TASK SAFETY GUARD: (a) If the user's latest message in this turn has NOT yet received a complete visible answer, preserve the full findings/answer verbatim under \`## 0. Unanswered Current-Turn User Request & Findings (MUST DELIVER IMMEDIATELY)\` in \`handoff-brief.md\` so the new session delivers it immediately instead of dropping it. (b) Do NOT archive this session while a short non-daemon background task is still running; if a long-running background task will be interrupted by handoff, record its exact command and status under \`## Active / Interrupted Background Tasks (MUST CHECK OR RESTART)\` in \`handoff-brief.md\`.\n` +
               `1. Write a concise semantic handoff brief to \`${briefFile}\` via \`write_file\` (target total <= 6,000 chars; covering: Unanswered Current-Turn Findings if any, Core Goal, Key Decisions Made, Pending Proposals / Unexecuted Recommendations, Ruled-Out Options, Active User Constraints, Next Pending Steps, and a REQUIRED \`## Persistent Invariants\` section). IMPORTANT: If the last 1-2 assistant turns presented numbered suggestions, audit checklists, or option lists not yet executed by the user, preserve EVERY item's number and title verbatim under \`## Pending Proposals / Unexecuted Recommendations\` (never collapse a multi-item list into one vague sentence). Size budget: cap \`## 2. Key Decisions Made & Completed Work\` to <= 1,500 chars (keep only the latest 1-2 hops' key milestones; do NOT stack older completed logs across hops — reference the source transcript path for older history). Keep \`## Persistent Invariants\` compact, deduplicated, and lossless with 3 subsections: (a) Runtime & Dependencies (\`cwd\`, \`node_modules\`/venv paths, key commands); (b) Script & Business Invariants (non-negotiable logic rules); (c) Active Data Scope & Hard Boundaries (REQUIRED whenever a task has target date ranges/cutoffs such as \`start\`/\`end\`/\`<= YYYY-MM-DD\`, target entity/shop/account lists, output schemas, or explicit "do not exceed / do not modify" user boundaries — carry verbatim across every hop until explicitly changed by the user).\n` +

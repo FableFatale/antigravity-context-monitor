@@ -83,7 +83,7 @@ const __App = ${AppId};
 const __applyTheme = ${applyThemeId || '(() => {})'};
 const __applyVars = ${applyVarsId || '(() => {})'};
 
-const app = new __App({ name: 'Context & Cache Monitor', version: '1.8.37' }, {});
+const app = new __App({ name: 'Context & Cache Monitor', version: '1.8.38' }, {});
 
 const applyCtx = (ctx) => {
   if (!ctx) return;
@@ -185,7 +185,7 @@ ensureConnected()
 }
 
 const server = new Server(
-  { name: 'context-monitor', version: '1.8.37' },
+  { name: 'context-monitor', version: '1.8.38' },
   {
     capabilities: {
       tools: {},
@@ -242,6 +242,13 @@ server.setRequestHandler(ListToolsRequestSchema, async () => ({
         type: 'object',
         properties: {},
       },
+      annotations: {
+        title: 'Open Context & Cache Monitor',
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
       _meta: {
         ui: {
           resourceUri: APP_URI,
@@ -267,6 +274,12 @@ server.setRequestHandler(ListToolsRequestSchema, async () => ({
           hour: { type: 'string' },
         },
       },
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
       _meta: {
         ui: {
           visibility: ['app'],
@@ -278,6 +291,12 @@ server.setRequestHandler(ListToolsRequestSchema, async () => ({
       title: 'Get Auto-Compact Status',
       description: 'App-only tool to inspect Auto-Compact configuration and active watermark.',
       inputSchema: { type: 'object', properties: {} },
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
       _meta: { ui: { visibility: ['app'] } },
     },
     {
@@ -343,6 +362,12 @@ server.setRequestHandler(ListToolsRequestSchema, async () => ({
       title: 'Check Plugin Update',
       description: 'App-only on-demand tool to check GitHub tags for a newer plugin release.',
       inputSchema: { type: 'object', properties: {} },
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: true,
+      },
       _meta: { ui: { visibility: ['app'] } },
     },
     {

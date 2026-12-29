@@ -865,7 +865,28 @@ function buildOverview(targetId, dayFilter, modelFilter, hourFilter) {
 }
 
 const BENIGN_CACHE_NOTES = new Set(['handoff_cold', 'handoff_ide_warmup', 'below_floor', 'tail_recompute']);
-const EXPECTED_DROP_REASONS = new Set(['thinking_switch', 'model_switch', 'session_resume', 'ttl_expired', 'ssd_ttl_expired']);
+const EXPECTED_DROP_REASONS = new Set([
+  'thinking_switch',
+  'model_switch',
+  'settings_change',
+  'session_resume',
+  'idle_ttl',
+  'ttl_expired',
+  'ssd_ttl_expired',
+  'after_error',
+]);
+
+function parseEnvAutoCompactOverrideTokens() {
+  const raw = String(process.env.AGY_CLI_AUTO_COMPACT_OVERRIDE || '').trim();
+  if (!raw) return 0;
+  const m = raw.match(/^(\d+(?:\.\d+)?)\s*([kKmM])?$/);
+  if (!m) return 0;
+  const num = Number(m[1]);
+  if (!Number.isFinite(num) || num <= 0) return 0;
+  const unit = (m[2] || '').toLowerCase();
+  const tokens = unit === 'm' ? Math.round(num * 1000000) : unit === 'k' ? Math.round(num * 1000) : (num <= 1000 ? Math.round(num * 1000) : Math.round(num));
+  return tokens >= 50000 && tokens <= 2000000 ? tokens : 0;
+}
 
 function computeThresholdAdvice(events) {
   const now = Date.now();
@@ -907,8 +928,12 @@ function computeThresholdAdvice(events) {
     ceilingSource = 'checkpoint_avg';
   }
 
+  const envOverrideTokens = parseEnvAutoCompactOverrideTokens();
   let observedCeiling;
-  if (cpCeiling > 0) {
+  if (envOverrideTokens > 0) {
+    observedCeiling = envOverrideTokens;
+    ceilingSource = 'env_override';
+  } else if (cpCeiling > 0) {
     observedCeiling = Math.max(cpCeiling, peakFloorCeiling, observedFloorFromMax);
     if (observedCeiling > cpCeiling) {
       ceilingSource = peakFloorCeiling >= observedFloorFromMax ? 'high_hit_p95' : 'observed_peak';
