@@ -3,23 +3,40 @@ import { createServer } from 'node:http';
 import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
-import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
+import {
+  findConversationPaths,
+  getCandidateAppDataDirs,
+  getPluginDataPaths,
+  loadJsonSafe,
+  PLUGIN_ROOT,
+  readPluginManifest,
+  resolvePluginDataDir,
+  writeJsonAtomic,
+} from '../../lib/paths.mjs';
+import {
+  detectModelFromConversationDb,
+  getConversationMetadata,
+  getLsDiagnostics,
+  listInteractiveConversations,
+} from '../../lib/host-adapter.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
-const PLUGIN_ROOT = resolve(__dirname, '..', '..');
 const PLUGIN_REPO_URL = 'https://github.com/FableFatale/antigravity-context-monitor';
 const PLUGIN_GIT_URL = `${PLUGIN_REPO_URL}.git`;
 const PLUGIN_RELEASES_URL = `${PLUGIN_REPO_URL}/releases`;
 const PLUGIN_RAW_MANIFEST_URL = 'https://raw.githubusercontent.com/FableFatale/antigravity-context-monitor/main/plugin.json';
 const PLUGIN_TAGS_API = 'https://api.github.com/repos/FableFatale/antigravity-context-monitor/tags?per_page=10';
 const PORT = Number(process.env.ANTIGRAVITY_SIDECAR_WEB_PORT) || 0;
-const APP_DATA = process.env.ANTIGRAVITY_APP_DATA_DIR || join(homedir(), '.gemini', 'antigravity');
-const BRAIN_DIR = join(APP_DATA, 'brain');
-const CONV_DB_DIR = join(APP_DATA, 'conversations');
-const PLUGIN_DATA_DIR = join(APP_DATA, 'plugin_data', 'context-monitor');
-const HANDOFF_AUDIT_PATH = join(PLUGIN_DATA_DIR, 'handoff-audit.jsonl');
-const PARSE_CACHE_PATH = join(PLUGIN_DATA_DIR, 'transcript-cache-v1.json');
+const {
+  pluginDataDir: PLUGIN_DATA_DIR,
+  configPath: AUTO_COMPACT_PATH,
+  statePath: HOOK_STATE_PATH,
+  lockPath: AUTO_COMPACT_LOCK_PATH,
+  handoffAuditPath: HANDOFF_AUDIT_PATH,
+  parseCachePath: PARSE_CACHE_PATH,
+  sidecarHeartbeatPath: SIDECAR_HEARTBEAT_PATH,
+} = getPluginDataPaths(resolvePluginDataDir());
 const PARSE_CACHE_VERSION = 5;
 const ID_RE = /^[0-9a-f-]{8,}$/i;
 const COMPACT_THRESHOLD = 256000;
@@ -92,12 +109,6 @@ const convServiceCache = {
 };
 
 export async function refreshConvServiceAsync(force = false) {
-  const addr = String(process.env.ANTIGRAVITY_LS_ADDRESS || '').trim();
-  const csrf = String(process.env.ANTIGRAVITY_CSRF_TOKEN || '').trim();
-  if (!addr || !csrf) {
-    convServiceCache.available = false;
-    return false;
-  }
   const now = Date.now();
   if (convServiceCache.inFlight) return convServiceCache.inFlight;
   if (!force && convServiceCache.checkedAt > 0 && now - convServiceCache.checkedAt < CONV_SVC_TTL_MS) {
@@ -109,39 +120,22 @@ export async function refreshConvServiceAsync(force = false) {
       // ListConversations omits agent-started subagents by default and returns active interactive
       // sessions (including Antigravity v2.39.0 forked top-level conversations). Keeping
       // includeArchived: false avoids timeouts when many archived handoff sessions exist.
-      const res = await fetch(`http://${addr}/product.v1.ConversationService/ListConversations`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'Connect-Protocol-Version': '1',
-          'x-antigravity-csrf-token': csrf,
-        },
-        body: JSON.stringify({ pageSize: 100, includeArchived: false }),
-        signal: AbortSignal.timeout(6000),
-      });
-      if (!res.ok) {
-        convServiceCache.available = false;
-        return false;
-      }
-      const json = await res.json();
-      const convs = Array.isArray(json?.conversations) ? json.conversations : [];
+      const convs = await listInteractiveConversations({ pageSize: 100, includeArchived: false, timeoutMs: 6000 });
       const nextMap = new Map();
       for (const item of convs) {
         if (!item?.id) continue;
-        const parentId = String(item.metadata?.parentConversationId || '');
-        const rootId = String(item.metadata?.rootConversationId || '');
         nextMap.set(item.id, {
-          title: String(item.annotations?.title || '').trim(),
-          summary: String(item.state?.summary || '').trim(),
-          runState: String(item.state?.runState || ''),
-          archived: Boolean(item.annotations?.archived),
-          pinned: Boolean(item.annotations?.pinned),
+          title: item.title,
+          summary: item.summary,
+          runState: item.runState,
+          archived: item.archived,
+          pinned: item.pinned,
           interactive: true,
-          parentConversationId: parentId,
-          rootConversationId: rootId,
-          isFork: Boolean(parentId || (rootId && rootId !== item.id)),
+          parentConversationId: item.parentConversationId,
+          rootConversationId: item.rootConversationId,
+          isFork: item.isFork,
           isSubagent: false,
-          updateTime: String(item.state?.updateTime || ''),
+          updateTime: item.updateTime,
         });
       }
       convServiceCache.map = nextMap;
@@ -159,9 +153,7 @@ export async function refreshConvServiceAsync(force = false) {
 }
 
 function probeUnlistedRecentConvsAsync(ids) {
-  const addr = String(process.env.ANTIGRAVITY_LS_ADDRESS || '').trim();
-  const csrf = String(process.env.ANTIGRAVITY_CSRF_TOKEN || '').trim();
-  if (!addr || !csrf || !convServiceCache.available || !Array.isArray(ids)) return;
+  if (!convServiceCache.available || !Array.isArray(ids)) return;
   const now = Date.now();
   for (const id of ids) {
     if (!id || convServiceCache.map.has(id) || convServiceCache.detailInFlight.has(id)) continue;
@@ -170,34 +162,20 @@ function probeUnlistedRecentConvsAsync(ids) {
     convServiceCache.detailInFlight.add(id);
     (async () => {
       try {
-        const res = await fetch(`http://${addr}/product.v1.ConversationService/GetConversation`, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'Connect-Protocol-Version': '1',
-            'x-antigravity-csrf-token': csrf,
-          },
-          body: JSON.stringify({ conversationId: id }),
-          signal: AbortSignal.timeout(4000),
-        });
-        if (!res.ok) return;
-        const item = await res.json();
+        const item = await getConversationMetadata(id, { timeoutMs: 4000 });
         if (!item?.id) return;
-        const parentId = String(item.metadata?.parentConversationId || '');
-        const rootId = String(item.metadata?.rootConversationId || '');
-        const archived = Boolean(item.annotations?.archived);
         convServiceCache.detailMap.set(id, {
-          title: String(item.annotations?.title || '').trim(),
-          summary: String(item.state?.summary || '').trim(),
-          runState: String(item.state?.runState || ''),
-          archived,
-          pinned: Boolean(item.annotations?.pinned),
+          title: item.title,
+          summary: item.summary,
+          runState: item.runState,
+          archived: item.archived,
+          pinned: item.pinned,
           interactive: false,
-          parentConversationId: parentId,
-          rootConversationId: rootId,
+          parentConversationId: item.parentConversationId,
+          rootConversationId: item.rootConversationId,
           isFork: false,
-          isSubagent: Boolean(parentId),
-          updateTime: String(item.state?.updateTime || ''),
+          isSubagent: item.isSubagent,
+          updateTime: item.updateTime,
           fetchedAt: Date.now(),
         });
       } catch {
@@ -272,28 +250,17 @@ function normalizeModelName(raw) {
 }
 
 function detectModelFromDb(id) {
-  const dbPath = join(CONV_DB_DIR, `${id}.db`);
-  if (!existsSync(dbPath)) return '';
-  let db;
-  try {
-    db = new DatabaseSync(dbPath, { readOnly: true });
-    const row = db.prepare('SELECT data FROM gen_metadata ORDER BY idx DESC LIMIT 1').get();
-    if (!row?.data) return '';
-    const txt = Buffer.from(row.data).toString('utf8').replace(/[^\x20-\x7e]/g, ' ');
-    const matches = txt.match(MODEL_RE) || [];
-    const filtered = matches.filter((m) => !/^gemini-api$/i.test(m));
-    return filtered.length > 0 ? normalizeModelName(filtered[filtered.length - 1]) : '';
-  } catch {
-    return '';
-  } finally {
-    try { db?.close(); } catch {}
-  }
+  return detectModelFromConversationDb(id, {
+    appDataDirs: getCandidateAppDataDirs(),
+    modelRegex: MODEL_RE,
+    normalizeModelName,
+  });
 }
 
 function getTranscriptPath(id) {
   if (!ID_RE.test(id)) return null;
-  const p = join(BRAIN_DIR, id, '.system_generated', 'logs', 'transcript.jsonl');
-  return existsSync(p) ? p : null;
+  const { transcriptPath } = findConversationPaths(id);
+  return transcriptPath && existsSync(transcriptPath) ? transcriptPath : null;
 }
 
 function parseModelCacheProfile(modelName, idleTtlOverrides = null) {
@@ -365,9 +332,9 @@ export function estimateModelCacheSavings(modelName, cacheReadTokens) {
   return { priced, inputPerM, discountPct, isGemini4, savedUsd };
 }
 
-function parseConversation(id) {
-  const tPath = getTranscriptPath(id);
-  if (!tPath) return null;
+function parseConversation(id, explicitTranscriptPath = '') {
+  const tPath = explicitTranscriptPath || getTranscriptPath(id);
+  if (!tPath || !existsSync(tPath)) return null;
   const st = statSync(tPath);
   const cached = parseCache.get(id);
   if (cached && cached.mtimeMs === st.mtimeMs && cached.size === st.size) {
@@ -597,14 +564,42 @@ function parseConversation(id) {
 function getAllConversations() {
   ensureParseCacheLoaded();
   refreshConvServiceAsync();
-  if (!existsSync(BRAIN_DIR)) return [];
-  const entries = readdirSync(BRAIN_DIR, { withFileTypes: true });
+  const brainDirs = getCandidateAppDataDirs()
+    .map((dir) => join(dir, 'brain'))
+    .filter((dir) => existsSync(dir));
+  if (brainDirs.length === 0) return [];
+
+  // Deduplicate conversation IDs across surfaces (App 2.0 / IDE / CLI / Jetski) by newest transcript mtimeMs
+  const selectedById = new Map();
+  for (const brainDir of brainDirs) {
+    let entries;
+    try {
+      entries = readdirSync(brainDir, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    for (const entry of entries) {
+      if (!entry.isDirectory() || !ID_RE.test(entry.name)) continue;
+      const tPath = join(brainDir, entry.name, '.system_generated', 'logs', 'transcript.jsonl');
+      if (!existsSync(tPath)) continue;
+      let mtimeMs = 0;
+      try {
+        mtimeMs = statSync(tPath).mtimeMs;
+      } catch {
+        continue;
+      }
+      const prev = selectedById.get(entry.name);
+      if (!prev || mtimeMs > prev.mtimeMs) {
+        selectedById.set(entry.name, { tPath, mtimeMs });
+      }
+    }
+  }
+
   const activeIds = new Set();
   const list = [];
-  for (const entry of entries) {
-    if (!entry.isDirectory() || !ID_RE.test(entry.name)) continue;
-    activeIds.add(entry.name);
-    const parsed = parseConversation(entry.name);
+  for (const [id, info] of selectedById.entries()) {
+    activeIds.add(id);
+    const parsed = parseConversation(id, info.tPath);
     if (!parsed) continue;
     const lsMeta = convServiceCache.map.get(parsed.id) || convServiceCache.detailMap.get(parsed.id);
     if (lsMeta) {
@@ -1000,9 +995,6 @@ function computeThresholdAdvice(events) {
   };
 }
 
-const AUTO_COMPACT_PATH = join(PLUGIN_DATA_DIR, 'auto-compact.json');
-const AUTO_COMPACT_LOCK_PATH = join(PLUGIN_DATA_DIR, 'auto-compact.lock');
-
 export const DEFAULT_AUTO_COMPACT = {
   enabled: true,
   lang: 'auto', // 'auto' | 'en' | 'zh' | 'ja' | 'fr' | 'de'
@@ -1021,6 +1013,7 @@ export const DEFAULT_AUTO_COMPACT = {
   subagentOffload: true,
   postCompactLedger: true,
   handoffArchiveOld: true,
+  showHookBanners: true,
   idleGuardEnabled: false,
   idleGuardMode: 'auto', // 'auto' | 'manual'
   idleGuardMinK: 120,
@@ -1096,8 +1089,8 @@ const VALID_THRESHOLD_MODES = new Set(['auto', 'manual_next', 'manual_fixed']);
 
 function loadAutoCompactConfig() {
   try {
-    if (existsSync(AUTO_COMPACT_PATH)) {
-      const parsed = JSON.parse(readFileSync(AUTO_COMPACT_PATH, 'utf-8'));
+    const parsed = loadJsonSafe(AUTO_COMPACT_PATH, null);
+    if (parsed && typeof parsed === 'object') {
       const merged = {
         ...DEFAULT_AUTO_COMPACT,
         ...parsed,
@@ -1117,10 +1110,7 @@ function loadAutoCompactConfig() {
 }
 
 function saveAutoCompactConfig(cfg) {
-  try {
-    mkdirSync(PLUGIN_DATA_DIR, { recursive: true });
-    writeFileSync(AUTO_COMPACT_PATH, JSON.stringify(cfg, null, 2), 'utf-8');
-  } catch {}
+  writeJsonAtomic(AUTO_COMPACT_PATH, cfg);
 }
 
 let autoCompactConfig = loadAutoCompactConfig();
@@ -1712,11 +1702,45 @@ export function runPlatformCompact(mode, toastMeta = null, options = {}) {
 }
 
 function loadHookState() {
+  const data = loadJsonSafe(HOOK_STATE_PATH, {});
+  return data && typeof data === 'object' ? data : {};
+}
+
+function writeSidecarHeartbeat(extra = {}) {
+  return writeJsonAtomic(SIDECAR_HEARTBEAT_PATH, {
+    pid: process.pid,
+    ts: Date.now(),
+    ...extra,
+  });
+}
+
+function clearSidecarHeartbeat() {
   try {
-    const p = join(PLUGIN_DATA_DIR, 'hook-state.json');
-    if (existsSync(p)) return JSON.parse(readFileSync(p, 'utf-8'));
+    if (!existsSync(SIDECAR_HEARTBEAT_PATH)) return;
+    const data = loadJsonSafe(SIDECAR_HEARTBEAT_PATH, null);
+    if (data && Number(data.pid) === process.pid) {
+      unlinkSync(SIDECAR_HEARTBEAT_PATH);
+    }
   } catch {}
-  return {};
+}
+
+export function isSidecarWatcherAlive(maxAgeMs = 12000) {
+  try {
+    const data = loadJsonSafe(SIDECAR_HEARTBEAT_PATH, null);
+    if (!data || typeof data !== 'object') return false;
+    const pid = Number(data.pid);
+    const ts = Number(data.ts);
+    if (!Number.isInteger(pid) || pid <= 0 || pid === process.pid) return false;
+    if (!Number.isFinite(ts) || Date.now() - ts > maxAgeMs) return false;
+    try {
+      process.kill(pid, 0);
+      return true;
+    } catch (err) {
+      return Boolean(err && err.code === 'EPERM');
+    }
+  } catch {
+    return false;
+  }
 }
 
 export function selectActiveWatermark(
@@ -2391,7 +2415,7 @@ function getIndexHtml() {
   return cachedHtml;
 }
 
-const RTK_PLUGIN_DIR = join(homedir(), '.gemini', 'config', 'plugins', 'rtk');
+const RTK_PLUGIN_DIR = process.env.ANTIGRAVITY_RTK_PLUGIN_DIR || join(homedir(), '.gemini', 'config', 'plugins', 'rtk');
 const RTK_PLUGIN_PATH = join(RTK_PLUGIN_DIR, 'plugin.json');
 const RTK_HOOKS_PATH = join(RTK_PLUGIN_DIR, 'hooks.json');
 const RTK_HOOK_WRAPPER_PATH = join(RTK_PLUGIN_DIR, 'hooks', 'rtk-hook.mjs');
@@ -2447,12 +2471,36 @@ const rtkCache = {
   inFlight: false,
   installed: false,
   pluginInstalled: false,
+  hookNeedsPatch: false,
   summary: null,
   daily: {},
   lastUpdatedAt: 0,
 };
-let rtkAutoInitAttempted = false;
-let rtkHookPatchedOnce = false;
+
+function inspectRtkPluginStatus() {
+  const pluginInstalled = existsSync(RTK_PLUGIN_PATH);
+  let hookNeedsPatch = false;
+  if (pluginInstalled && existsSync(RTK_HOOKS_PATH)) {
+    try {
+      const parsed = JSON.parse(readFileSync(RTK_HOOKS_PATH, 'utf8'));
+      for (const cfg of Object.values(parsed || {})) {
+        const preList = Array.isArray(cfg?.PreToolUse) ? cfg.PreToolUse : [];
+        for (const group of preList) {
+          const handlers = Array.isArray(group?.hooks) ? group.hooks : [];
+          for (const h of handlers) {
+            if (typeof h?.command !== 'string') continue;
+            if (/^\s*rtk(?:\.exe)?\s+hook\s+antigravity\b/i.test(h.command)) {
+              hookNeedsPatch = true;
+            } else if (h.command.includes('rtk-hook.mjs') && !existsSync(RTK_HOOK_WRAPPER_PATH)) {
+              hookNeedsPatch = true;
+            }
+          }
+        }
+      }
+    } catch {}
+  }
+  return { pluginInstalled, hookNeedsPatch };
+}
 
 function ensureRtkPermissionOverrideHook() {
   if (!existsSync(RTK_PLUGIN_PATH) || !existsSync(RTK_HOOKS_PATH)) {
@@ -2545,7 +2593,9 @@ function refreshRtkStatsAsync(force = false) {
   const ttl = rtkCache.installed ? RTK_CACHE_TTL_MS : RTK_MISS_TTL_MS;
   if (rtkCache.inFlight || (!force && rtkCache.checkedAt > 0 && now - rtkCache.checkedAt < ttl)) return;
   rtkCache.inFlight = true;
-  rtkCache.pluginInstalled = existsSync(RTK_PLUGIN_PATH);
+  const statusBefore = inspectRtkPluginStatus();
+  rtkCache.pluginInstalled = statusBefore.pluginInstalled;
+  rtkCache.hookNeedsPatch = statusBefore.hookNeedsPatch;
   const customBin = String(autoCompactConfig.rtkPath || '').trim();
   const rtkBin = customBin || findKnownRtkBinary() || 'rtk';
   execFile(
@@ -2602,15 +2652,11 @@ function refreshRtkStatsAsync(force = false) {
         rtkCache.summary = null;
         rtkCache.daily = {};
       } finally {
+        const statusAfter = inspectRtkPluginStatus();
+        rtkCache.pluginInstalled = statusAfter.pluginInstalled;
+        rtkCache.hookNeedsPatch = statusAfter.hookNeedsPatch;
         rtkCache.inFlight = false;
         rtkCache.checkedAt = Date.now();
-        if (rtkCache.installed && !rtkCache.pluginInstalled && !rtkAutoInitAttempted) {
-          rtkAutoInitAttempted = true;
-          initRtkAntigravityPlugin(rtkBin).catch(() => {});
-        } else if (rtkCache.installed && rtkCache.pluginInstalled && !rtkHookPatchedOnce) {
-          rtkHookPatchedOnce = true;
-          ensureRtkPermissionOverrideHook();
-        }
       }
     }
   );
@@ -2618,8 +2664,10 @@ function refreshRtkStatsAsync(force = false) {
 
 export async function initRtkAntigravityPlugin(rtkBin = '') {
   if (existsSync(RTK_PLUGIN_PATH)) {
-    rtkCache.pluginInstalled = true;
     const patchRes = ensureRtkPermissionOverrideHook();
+    const status = inspectRtkPluginStatus();
+    rtkCache.pluginInstalled = status.pluginInstalled;
+    rtkCache.hookNeedsPatch = patchRes.ok ? false : status.hookNeedsPatch;
     return {
       ok: true,
       alreadyInitialized: true,
@@ -2640,6 +2688,8 @@ export async function initRtkAntigravityPlugin(rtkBin = '') {
   rtkCache.pluginInstalled = initialized;
   if (initialized) {
     const patchRes = ensureRtkPermissionOverrideHook();
+    const status = inspectRtkPluginStatus();
+    rtkCache.hookNeedsPatch = patchRes.ok ? false : status.hookNeedsPatch;
     return {
       ok: true,
       alreadyInitialized: false,
@@ -2810,6 +2860,7 @@ function getRtkStatsSnapshot(targetDay = '') {
   return {
     installed: rtkCache.installed,
     pluginInstalled: rtkCache.pluginInstalled,
+    hookNeedsPatch: Boolean(rtkCache.hookNeedsPatch),
     checked: rtkCache.checkedAt > 0,
     customPath: String(autoCompactConfig.rtkPath || '').trim(),
     summary: rtkCache.summary,
@@ -2824,17 +2875,27 @@ function getRtkStatsSnapshot(targetDay = '') {
 refreshRtkStatsAsync();
 
 function getPluginInfo() {
-  let version = '0.0.0';
-  try {
-    const manifest = JSON.parse(readFileSync(join(PLUGIN_ROOT, 'plugin.json'), 'utf-8'));
-    if (manifest && typeof manifest.version === 'string' && manifest.version.trim()) {
-      version = manifest.version.trim();
-    }
-  } catch {}
+  const manifest = readPluginManifest(PLUGIN_ROOT);
+  const version = manifest.version || '0.0.0';
   const isGitRepo = existsSync(join(PLUGIN_ROOT, '.git'));
+  let installSource = 'manual';
+  if (isGitRepo) {
+    installSource = 'git';
+  } else if (/[/\\]node_modules[/\\]/i.test(PLUGIN_ROOT)) {
+    installSource = 'npm';
+  } else if (/[/\\]plugins[/\\]context-monitor$/i.test(PLUGIN_ROOT)) {
+    installSource = 'agy_cli';
+  }
+  const updateCommand = installSource === 'git'
+    ? ''
+    : installSource === 'npm'
+    ? 'npm update @fablefatale/antigravity-context-monitor'
+    : `agy plugin install ${PLUGIN_REPO_URL}`;
   return {
     version,
     isGitRepo,
+    installSource,
+    updateCommand,
     repoUrl: PLUGIN_REPO_URL,
     releasesUrl: PLUGIN_RELEASES_URL,
   };
@@ -2982,6 +3043,8 @@ export async function checkPluginUpdate() {
       hasUpdate,
       source,
       isGitRepo: info.isGitRepo,
+      installSource: info.installSource,
+      updateCommand: info.updateCommand,
       releasesUrl: info.releasesUrl,
       checkedAt: Date.now(),
       message: hasUpdate
@@ -2994,6 +3057,8 @@ export async function checkPluginUpdate() {
     ok: false,
     currentVersion: info.version,
     isGitRepo: info.isGitRepo,
+    installSource: info.installSource,
+    updateCommand: info.updateCommand,
     releasesUrl: info.releasesUrl,
     checkedAt: Date.now(),
     message: `Update check failed (${errors.join('; ')})`,
@@ -3007,6 +3072,8 @@ export async function applyPluginUpdate() {
       ok: false,
       inFlight: true,
       isGitRepo: info.isGitRepo,
+      installSource: info.installSource,
+      updateCommand: info.updateCommand,
       releasesUrl: info.releasesUrl,
       message: 'Plugin update is already in progress.',
     };
@@ -3016,8 +3083,12 @@ export async function applyPluginUpdate() {
     return {
       ok: false,
       isGitRepo: false,
+      installSource: info.installSource,
+      updateCommand: info.updateCommand,
       releasesUrl: info.releasesUrl,
-      message: 'Manual/ZIP install detected — download the latest release from GitHub.',
+      message: info.installSource === 'npm'
+        ? `npm install detected — update via: ${info.updateCommand}`
+        : `Managed install detected — update via official CLI: ${info.updateCommand}`,
     };
   }
 
@@ -3026,7 +3097,6 @@ export async function applyPluginUpdate() {
     const previousVersion = info.version;
     const mcpDir = join(PLUGIN_ROOT, 'mcp');
     const mcpPkgPath = join(mcpDir, 'package.json');
-    const beforePkg = existsSync(mcpPkgPath) ? readFileSync(mcpPkgPath, 'utf-8') : '';
 
     const pullRes = await execFileAsync(
       'git',
@@ -3045,15 +3115,18 @@ export async function applyPluginUpdate() {
         ok: false,
         previousVersion,
         isGitRepo: true,
+        installSource: info.installSource,
+        updateCommand: info.updateCommand,
         releasesUrl: info.releasesUrl,
         message: errSnippet || 'git pull --ff-only origin main failed',
       };
     }
 
-    const afterPkg = existsSync(mcpPkgPath) ? readFileSync(mcpPkgPath, 'utf-8') : '';
-    const needNpmInstall = afterPkg !== beforePkg || !existsSync(join(mcpDir, 'node_modules'));
+    const hasPrebundledMcp =
+      existsSync(join(mcpDir, 'dist', 'mcp-sdk.bundle.mjs')) &&
+      existsSync(join(mcpDir, 'dist', 'bridge.iife.js'));
     let npmInstalled = false;
-    if (needNpmInstall && existsSync(mcpPkgPath)) {
+    if (!hasPrebundledMcp && existsSync(mcpPkgPath)) {
       const isWin = process.platform === 'win32';
       const npmRes = isWin
         ? await execFileAsync('cmd.exe', ['/c', 'npm.cmd', 'install', '--omit=dev'], { cwd: mcpDir, timeout: 120000 })
@@ -3072,6 +3145,8 @@ export async function applyPluginUpdate() {
           newVersion: getPluginInfo().version,
           npmInstalled: false,
           isGitRepo: true,
+          installSource: info.installSource,
+          updateCommand: info.updateCommand,
           releasesUrl: info.releasesUrl,
           message: `git pull succeeded, but MCP npm install failed: ${npmErr}`,
         };
@@ -3147,6 +3222,7 @@ export async function openExternalUrl(rawUrl) {
 export function getFullOverview({ id = 'all', day = '', model = 'all', hour = '' } = {}) {
   const data = buildOverview(id, day, model, hour);
   const acStatus = getAutoCompactStatus();
+  const lsDiag = getLsDiagnostics();
   data.autoCompact = acStatus;
   data.rtkStats = getRtkStatsSnapshot(data.targetDay);
   data.pluginInfo = getPluginInfo();
@@ -3154,6 +3230,9 @@ export function getFullOverview({ id = 'all', day = '', model = 'all', hour = ''
     available: convServiceCache.available,
     count: convServiceCache.map.size,
     lastUpdatedAt: convServiceCache.lastUpdatedAt,
+    lastOkAt: lsDiag.lastOkAt,
+    lastErrorCode: lsDiag.lastErrorCode,
+    lastErrorMessage: lsDiag.lastErrorMessage,
   };
   if (data.latestWatermark && acStatus.thresholdTokens) {
     data.latestWatermark.threshold = acStatus.thresholdTokens;
@@ -3182,6 +3261,7 @@ export function updateAutoCompactConfig(body = {}) {
   if (typeof body.subagentOffload === 'boolean') autoCompactConfig.subagentOffload = body.subagentOffload;
   if (typeof body.postCompactLedger === 'boolean') autoCompactConfig.postCompactLedger = body.postCompactLedger;
   if (typeof body.handoffArchiveOld === 'boolean') autoCompactConfig.handoffArchiveOld = body.handoffArchiveOld;
+  if (typeof body.showHookBanners === 'boolean') autoCompactConfig.showHookBanners = body.showHookBanners;
   if (typeof body.idleGuardEnabled === 'boolean') autoCompactConfig.idleGuardEnabled = body.idleGuardEnabled;
   if (body.idleGuardMode === 'auto' || body.idleGuardMode === 'manual') {
     autoCompactConfig.idleGuardMode = body.idleGuardMode;
@@ -3213,7 +3293,6 @@ export function updateAutoCompactConfig(body = {}) {
     const nextPath = body.rtkPath.trim().replace(/^["']|["']$/g, '').slice(0, 260);
     if (nextPath !== autoCompactConfig.rtkPath) {
       autoCompactConfig.rtkPath = nextPath;
-      if (nextPath) rtkAutoInitAttempted = false;
       rtkCache.checkedAt = 0;
       refreshRtkStatsAsync(true);
     }
@@ -3340,6 +3419,26 @@ const server = createServer(async (req, res) => {
 
 const isDirectRun = process.argv[1] && fileURLToPath(import.meta.url).toLowerCase() === resolve(process.argv[1]).toLowerCase();
 if (isDirectRun) {
+  writeSidecarHeartbeat({ role: 'sidecar' });
+  const heartbeatTimer = setInterval(() => {
+    writeSidecarHeartbeat({ role: 'sidecar' });
+  }, 5000);
+  if (typeof heartbeatTimer.unref === 'function') heartbeatTimer.unref();
+
+  const cleanup = () => {
+    clearSidecarHeartbeat();
+    flushParseCache();
+  };
+  process.once('exit', cleanup);
+  process.once('SIGINT', () => {
+    cleanup();
+    process.exit(0);
+  });
+  process.once('SIGTERM', () => {
+    cleanup();
+    process.exit(0);
+  });
+
   setInterval(() => {
     evaluateAutoCompact(false).catch(() => {});
   }, 3000);

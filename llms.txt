@@ -1,68 +1,76 @@
 # Context & Cache Monitor for Antigravity
 
-> Native Google Antigravity plugin for observing Gemini context occupancy, prefix cache hit rates, and `CHECKPOINT` compactions, with proactive threshold-based `/compact` automation.
+> Native Google Antigravity plugin for observing Gemini context occupancy, prefix cache hit rates, and `CHECKPOINT` compactions, with proactive threshold-based auto-handoff and `/compact` automation.
 
 This file follows the llms.txt convention and is written for AI agents (Antigravity, Claude Code, Codex, Cursor, etc.) installing, configuring, inspecting, or extending this repository. For human-oriented documentation, see `README.md` or `docs/README.*.md`.
 
 ## Quick Install (Agent Executable Steps)
 
+`mcp/dist/` ships pre-bundled (`mcp-sdk.bundle.mjs` + `bridge.iife.js`), so **no manual `npm install` inside `mcp/` is required** after installing the plugin.
+
 1. Install this repository into Antigravity's plugin directory named `context-monitor` (either via `agy` CLI or `git clone`):
    - Antigravity CLI: `agy plugin install https://github.com/FableFatale/antigravity-context-monitor`
    - Windows (PowerShell): `git clone https://github.com/FableFatale/antigravity-context-monitor.git "$env:USERPROFILE\.gemini\config\plugins\context-monitor"`
    - macOS / Linux: `git clone https://github.com/FableFatale/antigravity-context-monitor.git ~/.gemini/config/plugins/context-monitor`
-2. Install MCP App dependencies (required if `<plugin_dir>/mcp/node_modules` is absent):
-   - `cd <plugin_dir>/mcp && npm install --omit=dev`
-3. Enable `context-monitor` in Antigravity Customizations / Plugins (do NOT hand-edit `~/.gemini/config/config.json`).
-4. Verify:
-   - Sidecar syntax: `node --check sidecars/context-monitor/server.mjs`
-   - Hook syntax: `node --check hooks/context-guard.mjs`
-   - MCP App syntax: `node --check mcp/server.mjs`
+2. Enable `context-monitor` in Antigravity Customizations / Plugins (do NOT hand-edit `~/.gemini/config/config.json`).
+3. Verify:
+   - Syntax checks: `node --check lib/paths.mjs && node --check lib/tool-calls.mjs && node --check lib/host-adapter.mjs && node --check sidecars/context-monitor/server.mjs && node --check hooks/context-guard.mjs && node --check hooks/handoff.mjs && node --check mcp/server.mjs`
+   - Integration tests: `npm test`
    - Optional CLI validation (if `agy` is installed): `agy plugin validate <plugin_dir>`
 
 ## Updating (Agent Executable Steps)
 
-User configuration in `<ANTIGRAVITY_DATA_DIR>/plugin_data/context-monitor/` is stored outside the plugin directory and is preserved across updates.
+User configuration in `<PLUGIN_DATA>` (default `<ANTIGRAVITY_DATA_DIR>/plugin_data/context-monitor/`) is stored outside the plugin directory and is preserved across updates.
 
-1. Pull the latest release fast-forward:
-   - Windows (PowerShell): `git -C "$env:USERPROFILE\.gemini\config\plugins\context-monitor" pull --ff-only origin main`
-   - macOS / Linux: `git -C ~/.gemini/config/plugins/context-monitor pull --ff-only origin main`
-2. If `mcp/package.json` changed or `mcp/node_modules` is missing, refresh MCP dependencies:
-   - `cd <plugin_dir>/mcp && npm install --omit=dev`
-3. Reload the plugin in Antigravity Customizations / Plugins (or restart Antigravity).
-   - Users can also trigger this on-demand from the dashboard UI (**Settings → Plugin Version & Updates → Check Updates → Update Now**).
+- **Via `agy` CLI / official install**: `agy plugin install https://github.com/FableFatale/antigravity-context-monitor`
+- **Via npm package**: `npm update @fablefatale/antigravity-context-monitor`
+- **Via Git clone**:
+  - Windows (PowerShell): `git -C "$env:USERPROFILE\.gemini\config\plugins\context-monitor" pull --ff-only origin main`
+  - macOS / Linux: `git -C ~/.gemini/config/plugins/context-monitor pull --ff-only origin main`
+  - Reload the plugin in Antigravity Customizations / Plugins (or restart Antigravity).
+  - Users can also trigger this on-demand from the dashboard topbar version pill (zero background network calls).
 
 ## Repository Map
 
 - [plugin.json](plugin.json): Antigravity plugin manifest (`name`, `displayName`, `version`, `description`, `logo`, `author`, `homepage`, `repository`, `suggestedPrompts`).
 - [mcp_config.json](mcp_config.json): Registers the `context-monitor` MCP App server (`node ${PLUGIN_ROOT}/mcp/server.mjs`).
-- [hooks.json](hooks.json): Registers the `PreInvocation` lifecycle hook (`node hooks/context-guard.mjs`).
-- [sidecars/context-monitor/sidecar.json](sidecars/context-monitor/sidecar.json): Managed Antigravity Sidecar declaration (`restart_policy: "always"`, `AUX_PANE` web UI).
-- [sidecars/context-monitor/server.mjs](sidecars/context-monitor/server.mjs): Core zero-dependency Node.js engine. Read-only parser for local Antigravity transcripts & SQLite conversation metadata, per-model dynamic threshold recommender, dynamic Idle TTL Guard, optional 1-click RTK CLI installer, on-demand GitHub updater, HTTP API server (when executed directly), and exported functions (when imported by `mcp/server.mjs`).
-- [sidecars/context-monitor/index.html](sidecars/context-monitor/index.html): Single-file dashboard UI (zero frontend frameworks, custom Palermo light controls, zero native `<select>` elements, slide-over settings drawer, responsive 24h & 53-week heatmap).
-- [mcp/server.mjs](mcp/server.mjs): Official Antigravity MCP App server exposing `ui://context-monitor/app.html` (`global` left-sidebar full-page + `aux_pane` right-pane entrypoints) and app-only RPC tools bridging `window.fetch('./api/...')` calls.
-- [hooks/context-guard.mjs](hooks/context-guard.mjs): `PreInvocation` hook sharing `auto-compact.json`, bypassing `/compact`, performing 3-layer context lifecycle management: (1) Soft-warning subagent offloading (`70%–99%` threshold -> guides `invoke_subagent`), (2) Post-`CHECKPOINT` deterministic state ledger injection (restores modified/read file manifest & task steps on the first turn after compaction), and (3) Threshold guard (`hook_guard` / `hook_block`) + localized 5-language banners.
-- [skills/context-monitor/SKILL.md](skills/context-monitor/SKILL.md): Bundled Antigravity `/context-monitor` skill.
-- [AGENTS.md](AGENTS.md): Architecture invariants, coding conventions, and debugging rules for agents modifying this repo.
+- [hooks.json](hooks.json): Registers `SessionStart`, `PreInvocation`, and `Stop` lifecycle hooks (`node hooks/context-guard.mjs`).
+- [lib/paths.mjs](lib/paths.mjs): Zero-dependency resolution for `PLUGIN_ROOT`, `PLUGIN_DATA`, multi-surface AppData dirs (`antigravity`, `antigravity-ide`, `antigravity-cli`, `jetski`), `handoff.mjs`, and atomic JSON writes.
+- [lib/tool-calls.mjs](lib/tool-calls.mjs): Cross-surface tool call normalization (`read_file`/`view_file`, `write_file`/`write_to_file`, `edit_file`/`replace_file_content`/`multi_replace_file_content`, `search_web`/`google_search`, etc.).
+- [lib/host-adapter.mjs](lib/host-adapter.mjs): Isolated wrapper for `ConversationService` Connect-RPC (with diagnostics), read-only SQLite `gen_metadata` model probes, and `.pbtxt` side-conversation parsing.
+- [sidecars/context-monitor/sidecar.json](sidecars/context-monitor/sidecar.json): Headless managed Sidecar declaration (`has_web_ui: false`, `restart_policy: "always"`).
+- [sidecars/context-monitor/server.mjs](sidecars/context-monitor/server.mjs): Core zero-dependency Node.js engine with multi-surface transcript discovery, sidecar leader heartbeat (`sidecar-heartbeat.json`), read-only RTK inspection, official install-source update guidance, HTTP API server (standalone debug), and exported functions (imported by `mcp/server.mjs`).
+- [sidecars/context-monitor/index.html](sidecars/context-monitor/index.html): Single-file Palermo light dashboard UI (`<meta name="color-scheme" content="only light" />`, zero `<select>` elements, slide-over settings drawer, explicit RTK link/fix button, responsive 24h & 53-week heatmap).
+- [mcp/server.mjs](mcp/server.mjs): Pre-bundled zero-runtime-dependency MCP App server (`mcp/dist/mcp-sdk.bundle.mjs` + `mcp/dist/bridge.iife.js`) exposing `open_context_monitor` (single UI entrypoint for `global` left sidebar & `aux_pane` right pane), model-visible `get_context_status` and `configure_auto_compact` tools, and app-only RPC bridge tools.
+- [hooks/context-guard.mjs](hooks/context-guard.mjs): `SessionStart` / `PreInvocation` / `Stop` hook sharing `auto-compact.json`, pruning `hook-state.json`, fast-pathing unchanged tool loops, bypassing `/compact`, performing 3-layer context lifecycle management with localized 5-language `metadata.user_markdown` banners (`showHookBanners`).
+- [hooks/handoff.mjs](hooks/handoff.mjs): Multi-surface lossless Auto-Handoff script using `lib/paths.mjs`, `lib/tool-calls.mjs`, and `lib/host-adapter.mjs`.
+- [skills/context-monitor/SKILL.md](skills/context-monitor/SKILL.md): Bundled Antigravity `/context-monitor` skill preferring `get_context_status` / `configure_auto_compact`.
+- [AGENTS.md](AGENTS.md): Architecture invariants, coding conventions, and verification checklist for agents modifying this repo.
 
 ## Runtime Data & API Contracts
 
-- Persistent user config path (never committed): `<ANTIGRAVITY_DATA_DIR>/plugin_data/context-monitor/auto-compact.json`.
-- Read-only local data sources: Antigravity local conversation logs & SQLite metadata (`conversations/*.db`). Zero telemetry and zero background network calls (GitHub tag check runs only on explicit `POST ./api/plugin/check-update`).
+- Persistent user config path (never committed): `<PLUGIN_DATA>/auto-compact.json` (fallback `<ANTIGRAVITY_DATA_DIR>/plugin_data/context-monitor/auto-compact.json`).
+- Model-visible MCP tools:
+  - `open_context_monitor`: Opens the dashboard (`global` + `aux_pane` with `hideFloatingComposer: true`).
+  - `get_context_status`: Read-only summary of occupancy, cache hit rate, dynamic threshold advice, RTK savings, and up to 12 recent notable events.
+  - `configure_auto_compact`: Controlled updater for `enabled`, `thresholdMode` (`auto`|`manual_next`|`manual_fixed`), `thresholdK`, `mode` (`auto_handoff`|`ui_send`|`toast_confirm`|`hook_block`), `subagentOffload`, `postCompactLedger`, `handoffArchiveOld`, `showHookBanners`, `idleGuardEnabled`, `idleGuardMode`, `idleGuardMinK`, `idleGuardResetMin`, `idleSeconds`, `cooldownSeconds`, and `syncRecommendedThreshold`.
 - HTTP / MCP App bridged endpoints:
-  - `GET ./api/overview?id=<convId|all>&day=<YYYY-MM-DD>&model=<model|all>&hour=<0-23>` (includes `pluginInfo: { version, isGitRepo, repoUrl, releasesUrl }`, `rtkStats`, `autoCompact`, `thresholdAdvice`)
+  - `GET ./api/overview?id=<convId|all>&day=<YYYY-MM-DD>&model=<model|all>&hour=<0-23>` (includes `pluginInfo: { version, isGitRepo, installSource, updateCommand, repoUrl, releasesUrl }`, `convService` with diagnostics, `rtkStats` with `hookNeedsPatch`, `autoCompact`, `thresholdAdvice`)
   - `GET ./api/auto-compact`
-  - `POST ./api/auto-compact` (`{ enabled, thresholdMode: 'auto'|'manual_next'|'manual_fixed', thresholdK, mode: 'toast_confirm'|'ui_send'|'hook_guard'|'hook_block'|'notify', idleSeconds, cooldownSeconds, subagentOffload, postCompactLedger, idleGuardEnabled, idleGuardMode, idleGuardMinK, idleGuardResetMin, idleGuardMaxPerHour, rtkPath }`)
+  - `POST ./api/auto-compact`
   - `POST ./api/auto-compact/trigger-now`
   - `POST ./api/auto-compact/snooze` (`{ bumpK?: number }`)
   - `POST ./api/auto-compact/test`
-  - `POST ./api/rtk/install` (app tool: `install_rtk` — on-demand OS-native RTK CLI auto-install via `winget` / `brew` / `install.sh` / `cargo`)
-  - `POST ./api/plugin/check-update` (app tool: `check_plugin_update` — on-demand GitHub tags check, 8s timeout, zero background polling)
-  - `POST ./api/plugin/apply-update` (app tool: `apply_plugin_update` — on-demand `git pull --ff-only origin main` + conditional `mcp/` `npm install --omit=dev`)
+  - `POST ./api/rtk/install` (app tool: `install_rtk` — explicit user-clicked RTK CLI install)
+  - `POST ./api/rtk/init` (app tool: `init_rtk_plugin` — explicit user-clicked RTK hook link/repair)
+  - `POST ./api/plugin/check-update` (app tool: `check_plugin_update` — on-demand GitHub version check, zero background polling)
+  - `POST ./api/plugin/apply-update` (app tool: `apply_plugin_update` — `git pull --ff-only origin main` for git installs; returns `updateCommand` for managed/npm installs)
+  - `POST ./api/open-url` (app tool: `open_external_url` — allowlisted GitHub links)
 
 ## Platform Capabilities
 
-- Cross-platform (Windows, macOS, Linux): Dashboard UI, Left-Sidebar MCP App, Sidecar UI, Read-only Analytics, Dynamic Threshold Engine, `PreInvocation` Hooks (`hook_guard`, `hook_block`).
-- Windows-native: Non-focus-stealing bottom-right Desktop Toast (`toast_confirm`) and automated `/compact` window dispatch (`ui_send`) via unsandboxed Sidecar PowerShell (`-EncodedCommand` UTF-16LE Base64).
+- Cross-platform (Windows, macOS, Linux): Dashboard UI, Left-Sidebar & Right-Pane MCP App, Headless Sidecar Watcher, Read-only Analytics, Dynamic Threshold Engine, `SessionStart`/`PreInvocation`/`Stop` Hooks (`auto_handoff`, `hook_block`).
+- Windows & macOS: Non-focus-stealing Desktop Toast / dialog (`toast_confirm`) and automated `/compact` window dispatch (`ui_send`).
 
 ## Human Documentation
 

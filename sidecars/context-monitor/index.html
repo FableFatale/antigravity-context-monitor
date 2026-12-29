@@ -3,6 +3,7 @@
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<meta name="color-scheme" content="only light" />
 <title>Context &amp; Cache Monitor</title>
 <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 128 128'%3E%3Cdefs%3E%3ClinearGradient id='t' x1='20' y1='14' x2='108' y2='66' gradientUnits='userSpaceOnUse'%3E%3Cstop offset='0%25' stop-color='%23ffffff'/%3E%3Cstop offset='100%25' stop-color='%23c7d2fe'/%3E%3C/linearGradient%3E%3ClinearGradient id='m' x1='14' y1='66' x2='114' y2='91' gradientUnits='userSpaceOnUse'%3E%3Cstop offset='0%25' stop-color='%2338bdf8'/%3E%3Cstop offset='100%25' stop-color='%23818cf8'/%3E%3C/linearGradient%3E%3ClinearGradient id='d' x1='95' y1='13' x2='117' y2='35' gradientUnits='userSpaceOnUse'%3E%3Cstop offset='0%25' stop-color='%234ade80'/%3E%3Cstop offset='100%25' stop-color='%2316a34a'/%3E%3C/linearGradient%3E%3C/defs%3E%3Cpath d='M16 88L64 112L112 88' fill='none' stroke='%234f46e5' stroke-width='11' stroke-linecap='round' stroke-linejoin='round'/%3E%3Cpath d='M16 66L64 90L112 66' fill='none' stroke='url(%23m)' stroke-width='11' stroke-linecap='round' stroke-linejoin='round'/%3E%3Cpath d='M64 16L112 40L64 64L16 40Z' fill='url(%23t)' stroke='%23818cf8' stroke-width='3' stroke-linejoin='round'/%3E%3Ccircle cx='105' cy='24' r='12.5' fill='url(%23d)'/%3E%3C/svg%3E" />
 <style>
@@ -1820,7 +1821,10 @@ const I18N = {
     pluginUpdateFail: (msg) => `Update failed: ${msg}`,
     pluginVerTopTip: 'Click to check for updates (zero background requests)',
     pluginTopUpdatePill: (v) => `Update v${v}`,
-    pluginVerUpdateTip: (v, git) => git ? `Click to update to v${v} (git pull --ff-only)` : `Click to open GitHub Releases (v${v})`,
+    pluginVerUpdateTip: (v, git, cmd) => git ? `Click to update to v${v} (git pull --ff-only)` : cmd ? `Click to copy official update command for v${v}: ${cmd}` : `Click to open GitHub Releases (v${v})`,
+    pluginCopiedUpdateCmd: (cmd) => `Copied official update command: ${cmd}`,
+    rtkLinkHookBtn: 'Link RTK Hook',
+    rtkFixHookBtn: 'Fix Approval Hook',
     histOk: 'OK',
     histSkip: 'Skip',
     openExtBtn: 'Open ↗',
@@ -2097,7 +2101,10 @@ const I18N = {
     pluginUpdateFail: (msg) => `更新失败：${msg}`,
     pluginVerTopTip: '点击检查更新（零后台请求）',
     pluginTopUpdatePill: (v) => `更新 v${v}`,
-    pluginVerUpdateTip: (v, git) => git ? `点击一键更新至 v${v} (git pull --ff-only)` : `点击打开 GitHub Releases (v${v})`,
+    pluginVerUpdateTip: (v, git, cmd) => git ? `点击一键更新至 v${v} (git pull --ff-only)` : cmd ? `点击复制官方更新命令（v${v}）：${cmd}` : `点击打开 GitHub Releases (v${v})`,
+    pluginCopiedUpdateCmd: (cmd) => `已复制官方更新命令：${cmd}`,
+    rtkLinkHookBtn: '关联 RTK Hook',
+    rtkFixHookBtn: '修复免批 Hook',
     histOk: '已执行',
     histSkip: '未触发',
     openExtBtn: '打开 ↗',
@@ -2374,7 +2381,10 @@ const I18N = {
     pluginUpdateFail: (msg) => `更新に失敗しました：${msg}`,
     pluginVerTopTip: 'クリックして更新を確認（バックグラウンド通信ゼロ）',
     pluginTopUpdatePill: (v) => `更新 v${v}`,
-    pluginVerUpdateTip: (v, git) => git ? `クリックして v${v} へ更新 (git pull --ff-only)` : `クリックして GitHub Releases (v${v}) を開く`,
+    pluginVerUpdateTip: (v, git, cmd) => git ? `クリックして v${v} へ更新 (git pull --ff-only)` : cmd ? `クリックして v${v} の公式更新コマンドをコピー: ${cmd}` : `クリックして GitHub Releases (v${v}) を開く`,
+    pluginCopiedUpdateCmd: (cmd) => `公式更新コマンドをコピーしました: ${cmd}`,
+    rtkLinkHookBtn: 'RTK フック連携',
+    rtkFixHookBtn: '承認フック修正',
     histOk: '完了',
     histSkip: 'スキップ',
     openExtBtn: '開く ↗',
@@ -2651,7 +2661,10 @@ const I18N = {
     pluginUpdateFail: (msg) => `Échec de la mise à jour : ${msg}`,
     pluginVerTopTip: 'Cliquer pour vérifier les mises à jour (zéro requête en arrière-plan)',
     pluginTopUpdatePill: (v) => `MàJ v${v}`,
-    pluginVerUpdateTip: (v, git) => git ? `Cliquer pour mettre à jour vers v${v} (git pull --ff-only)` : `Cliquer pour ouvrir GitHub Releases (v${v})`,
+    pluginVerUpdateTip: (v, git, cmd) => git ? `Cliquer pour mettre à jour vers v${v} (git pull --ff-only)` : cmd ? `Cliquer pour copier la commande officielle de mise à jour (v${v}) : ${cmd}` : `Cliquer pour ouvrir GitHub Releases (v${v})`,
+    pluginCopiedUpdateCmd: (cmd) => `Commande de mise à jour copiée : ${cmd}`,
+    rtkLinkHookBtn: 'Lier le hook RTK',
+    rtkFixHookBtn: 'Corriger le hook',
     histOk: 'OK',
     histSkip: 'Ignoré',
     openExtBtn: 'Ouvrir ↗',
@@ -2928,7 +2941,10 @@ const I18N = {
     pluginUpdateFail: (msg) => `Update fehlgeschlagen: ${msg}`,
     pluginVerTopTip: 'Klicken, um nach Updates zu suchen (keine Hintergrundanfragen)',
     pluginTopUpdatePill: (v) => `Update v${v}`,
-    pluginVerUpdateTip: (v, git) => git ? `Klicken für Update auf v${v} (git pull --ff-only)` : `Klicken für GitHub Releases (v${v})`,
+    pluginVerUpdateTip: (v, git, cmd) => git ? `Klicken für Update auf v${v} (git pull --ff-only)` : cmd ? `Klicken, um den offiziellen Update-Befehl für v${v} zu kopieren: ${cmd}` : `Klicken für GitHub Releases (v${v})`,
+    pluginCopiedUpdateCmd: (cmd) => `Offiziellen Update-Befehl kopiert: ${cmd}`,
+    rtkLinkHookBtn: 'RTK-Hook verknüpfen',
+    rtkFixHookBtn: 'Hook reparieren',
     histOk: 'OK',
     histSkip: 'Überspr.',
     openExtBtn: 'Öffnen ↗',
@@ -3797,13 +3813,15 @@ function renderRtkSection(d) {
   if (!box) return;
 
   const isInstalling = Boolean(rtkInstallInFlight || rtk.installState?.running);
+  const needsHookAction = Boolean(rtk.installed && rtk.summary && (!rtk.pluginInstalled || rtk.hookNeedsPatch));
   const existingInfoWrap = document.getElementById('rtkInfoWrap');
   const wasInfoOpen = Boolean(existingInfoWrap && existingInfoWrap.classList.contains('open'));
   const keepPopoverDom = Boolean(
     wasInfoOpen &&
     box.dataset.lang === state.lang &&
     box.dataset.installed === String(Boolean(rtk.installed && rtk.summary)) &&
-    box.dataset.installing === String(isInstalling)
+    box.dataset.installing === String(isInstalling) &&
+    box.dataset.hookNeedsAction === String(needsHookAction)
   );
   const rtkRepoUrl = 'https://github.com/rtk-ai/rtk';
   const rtkReleasesUrl = 'https://github.com/rtk-ai/rtk/releases';
@@ -3847,10 +3865,14 @@ function renderRtkSection(d) {
       ? dict.rtkDaySummary(dayStr, rtk.day.commands.toLocaleString(), fmtNum(rtk.day.savedTokens), rtk.day.savingsPct)
       : dict.rtkDayNone(dayStr);
 
+    const hookActionBtnHtml = needsHookAction
+      ? `<button type="button" class="btn btn-primary btn-xs" data-rtk-init="1">${escHtml(!rtk.pluginInstalled ? dict.rtkLinkHookBtn : dict.rtkFixHookBtn)}</button>`
+      : '';
     box.innerHTML = `
       <div class="drawer-sec-head">
         <span>${escHtml(dict.rtkSecTitle)}</span>
         <div style="display:flex;align-items:center;gap:6px">
+          ${hookActionBtnHtml}
           <span class="status-badge active">${escHtml(dict.rtkLinked)}</span>
           ${repoInfoHtml}
         </div>
@@ -3872,6 +3894,23 @@ function renderRtkSection(d) {
       <div style="font-size:11px;color:var(--text);font-variant-numeric:tabular-nums">${escHtml(dayLine)}</div>
       <div style="font-size:11px;color:var(--subtle);line-height:1.45">${escHtml(dict.rtkLinkedHint)}</div>
     `;
+    const initBtn = box.querySelector('[data-rtk-init]');
+    if (initBtn) {
+      initBtn.onclick = async () => {
+        initBtn.disabled = true;
+        try {
+          const res = await fetch('./api/rtk/init', { method: 'POST' });
+          let resJson = {};
+          try { resJson = await res.json(); } catch {}
+          showUiToast(resJson.message || 'OK', 3600);
+          await fetchData();
+        } catch (err) {
+          showUiToast(String(err?.message || err || 'Network error'), 3600);
+        } finally {
+          initBtn.disabled = false;
+        }
+      };
+    }
   } else {
     if (topPill) {
       topPill.textContent = dict.rtkTopNotInstalled;
@@ -3940,6 +3979,7 @@ function renderRtkSection(d) {
   box.dataset.lang = state.lang;
   box.dataset.installed = String(Boolean(rtk.installed && rtk.summary));
   box.dataset.installing = String(isInstalling);
+  box.dataset.hookNeedsAction = String(needsHookAction);
   const infoWrap = document.getElementById('rtkInfoWrap');
   const infoPop = document.getElementById('rtkInfoPop');
   if (wasInfoOpen && infoWrap) {
@@ -4032,16 +4072,24 @@ async function triggerPluginApplyUpdate() {
   renderPluginUpdateSection(state.data);
 }
 
-function handlePluginVerTopClick() {
+async function handlePluginVerTopClick() {
   if (pluginUpdateState.phase === 'checking' || pluginUpdateState.phase === 'updating') return;
   if (pluginUpdateState.phase === 'available') {
     const info = state.data?.pluginInfo || {};
     const isGitRepo = info.isGitRepo !== undefined
       ? Boolean(info.isGitRepo)
       : Boolean(pluginUpdateState.result?.isGitRepo);
+    const updateCmd = info.updateCommand || pluginUpdateState.result?.updateCommand || '';
     const releasesUrl = info.releasesUrl || pluginUpdateState.result?.releasesUrl || 'https://github.com/FableFatale/antigravity-context-monitor/releases';
     if (isGitRepo) {
       triggerPluginApplyUpdate();
+    } else if (updateCmd) {
+      const copied = await copyTextSafe(updateCmd);
+      if (copied) {
+        showUiToast(T().pluginCopiedUpdateCmd(updateCmd), 4600);
+      } else {
+        openExternalSafe(releasesUrl);
+      }
     } else {
       openExternalSafe(releasesUrl);
     }
@@ -4057,6 +4105,7 @@ function renderPluginUpdateSection(d) {
   const info = d?.pluginInfo || {};
   const curVer = info.version || pluginUpdateState.result?.currentVersion || '1.8.20';
   const isGitRepo = info.isGitRepo !== undefined ? Boolean(info.isGitRepo) : Boolean(pluginUpdateState.result?.isGitRepo);
+  const updateCmd = info.updateCommand || pluginUpdateState.result?.updateCommand || '';
   const busy = pluginUpdateState.phase === 'checking' || pluginUpdateState.phase === 'updating';
 
   btn.disabled = busy;
@@ -4072,7 +4121,7 @@ function renderPluginUpdateSection(d) {
     const latest = pluginUpdateState.result?.latestVersion || '';
     btn.textContent = dict.pluginTopUpdatePill(latest);
     btn.className = 'status-badge ver-pill indigo';
-    btn.title = dict.pluginVerUpdateTip(latest, isGitRepo);
+    btn.title = dict.pluginVerUpdateTip(latest, isGitRepo, updateCmd);
   } else if (pluginUpdateState.phase === 'updated') {
     const next = pluginUpdateState.result?.newVersion || curVer;
     btn.textContent = `v${next}`;

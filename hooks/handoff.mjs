@@ -2,30 +2,30 @@ import { execFileSync, execSync } from 'node:child_process';
 import { appendFileSync, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
+import {
+  findConversationPaths,
+  getPluginDataPaths,
+  loadJsonSafe,
+  resolvePluginDataDir,
+  writeJsonAtomic,
+} from '../lib/paths.mjs';
+import { classifyToolCall } from '../lib/tool-calls.mjs';
+import { callConversationRpc, detectSideQuestions } from '../lib/host-adapter.mjs';
 
-const APP_DATA = process.env.ANTIGRAVITY_APP_DATA_DIR || join(homedir(), '.gemini', 'antigravity');
-const PLUGIN_DATA_DIR = join(APP_DATA, 'plugin_data', 'context-monitor');
-const AUTO_COMPACT_PATH = join(PLUGIN_DATA_DIR, 'auto-compact.json');
-const AUDIT_LOG_PATH = join(PLUGIN_DATA_DIR, 'handoff-audit.jsonl');
+const {
+  configPath: AUTO_COMPACT_PATH,
+  handoffAuditPath: AUDIT_LOG_PATH,
+  pluginDataDir: PLUGIN_DATA_DIR,
+} = getPluginDataPaths(resolvePluginDataDir());
 
 function getPostHandoffCommand() {
-  try {
-    if (!existsSync(AUTO_COMPACT_PATH)) return '';
-    const cfg = JSON.parse(readFileSync(AUTO_COMPACT_PATH, 'utf-8'));
-    return typeof cfg?.postHandoffCommand === 'string' ? cfg.postHandoffCommand.trim() : '';
-  } catch {
-    return '';
-  }
+  const cfg = loadJsonSafe(AUTO_COMPACT_PATH, null);
+  return typeof cfg?.postHandoffCommand === 'string' ? cfg.postHandoffCommand.trim() : '';
 }
 
 function getKeepOldUnarchivedIfSideChat() {
-  try {
-    if (!existsSync(AUTO_COMPACT_PATH)) return true;
-    const cfg = JSON.parse(readFileSync(AUTO_COMPACT_PATH, 'utf-8'));
-    return cfg?.keepOldUnarchivedIfSideChat !== false;
-  } catch {
-    return true;
-  }
+  const cfg = loadJsonSafe(AUTO_COMPACT_PATH, null);
+  return cfg ? cfg.keepOldUnarchivedIfSideChat !== false : true;
 }
 
 function runPostHandoffAudit(record) {
@@ -75,8 +75,7 @@ function runPostHandoffAudit(record) {
 
 function recordAutoHandoffHistory({ convId, convTitle, contextTotal, newConvId, archiveOld, ok, reason, message }) {
   try {
-    if (!existsSync(AUTO_COMPACT_PATH)) return false;
-    const cfg = JSON.parse(readFileSync(AUTO_COMPACT_PATH, 'utf-8'));
+    const cfg = loadJsonSafe(AUTO_COMPACT_PATH, null);
     if (!cfg || typeof cfg !== 'object') return false;
     const now = Date.now();
     const effectiveK = cfg.thresholdMode === 'auto'
@@ -105,47 +104,14 @@ function recordAutoHandoffHistory({ convId, convTitle, contextTotal, newConvId, 
       cfg.thresholdMode = 'auto';
     }
     cfg.history = [entry, ...(Array.isArray(cfg.history) ? cfg.history : [])].slice(0, 20);
-    writeFileSync(AUTO_COMPACT_PATH, JSON.stringify(cfg, null, 2), 'utf-8');
-    return true;
+    return writeJsonAtomic(AUTO_COMPACT_PATH, cfg);
   } catch {
     return false;
   }
 }
 
 async function callConversationApi(addr, csrf, method, body) {
-  const res = await fetch(`http://${addr}/product.v1.ConversationService/${method}`, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      'Connect-Protocol-Version': '1',
-      'x-antigravity-csrf-token': csrf,
-    },
-    body: JSON.stringify(body),
-  });
-  const text = await res.text();
-  let data;
-  try {
-    data = JSON.parse(text);
-  } catch {
-    data = { raw: text };
-  }
-  if (!res.ok) {
-    throw new Error(`${method} failed (HTTP ${res.status}): ${text.slice(0, 300)}`);
-  }
-  return data;
-}
-
-function unquoteArg(val) {
-  if (val === undefined || val === null) return '';
-  const s = String(val).trim();
-  if (s.startsWith('"') && s.endsWith('"')) {
-    try {
-      return JSON.parse(s);
-    } catch {
-      return s.slice(1, -1);
-    }
-  }
-  return s;
+  return callConversationRpc(method, body, { addr, csrf, timeoutMs: 15000 });
 }
 
 function fmtSize(bytes) {
@@ -414,8 +380,9 @@ function extractCarriedInvariants(handoffChain, currentBriefText) {
   for (let i = handoffChain.length - 1; i >= 0; i--) {
     const id = handoffChain[i];
     if (!id) continue;
-    const briefFile = join(APP_DATA, 'brain', id, 'scratch', 'handoff-brief.md');
-    if (!existsSync(briefFile)) continue;
+    const { brainConvDir } = findConversationPaths(id);
+    const briefFile = brainConvDir ? join(brainConvDir, 'scratch', 'handoff-brief.md') : '';
+    if (!briefFile || !existsSync(briefFile)) continue;
     let content = '';
     try {
       content = readFileSync(briefFile, 'utf-8').trim();
@@ -482,8 +449,8 @@ function collectChainConfirmedDecisions(handoffChain, currentDecisions, currentC
   if (Array.isArray(handoffChain)) {
     const upstreamIds = handoffChain.filter((id) => id && id !== currentConvId).slice(-5);
     for (const id of upstreamIds) {
-      const logPath = join(APP_DATA, 'brain', id, '.system_generated', 'logs', 'transcript.jsonl');
-      if (!existsSync(logPath)) continue;
+      const { transcriptPath: logPath } = findConversationPaths(id);
+      if (!logPath || !existsSync(logPath)) continue;
       try {
         const lines = readFileSync(logPath, 'utf-8').split('\n').filter(Boolean);
         let pendingQ = '';
@@ -502,14 +469,9 @@ function collectChainConfirmedDecisions(handoffChain, currentDecisions, currentC
           }
           if (Array.isArray(o.tool_calls)) {
             for (const tc of o.tool_calls) {
-              if (tc.name === 'ask_question' && tc.args?.questions) {
-                try {
-                  const rawQ = unquoteArg(tc.args.questions);
-                  const parsedQ = typeof rawQ === 'string' ? JSON.parse(rawQ) : rawQ;
-                  if (Array.isArray(parsedQ) && parsedQ.length > 0) {
-                    pendingQ = parsedQ.map((item) => item.question || '').filter(Boolean).join(' ; ');
-                  }
-                } catch {}
+              const parsed = classifyToolCall(tc);
+              if (parsed.kind === 'ask_question' && parsed.questionsText) {
+                pendingQ = parsed.questionsText;
               }
             }
           }
@@ -523,8 +485,8 @@ function collectChainConfirmedDecisions(handoffChain, currentDecisions, currentC
 }
 
 function collectBrainArtifacts(convId, briefPath) {
-  const brainDir = join(APP_DATA, 'brain', convId);
-  if (!existsSync(brainDir)) return [];
+  const { brainConvDir: brainDir } = findConversationPaths(convId);
+  if (!brainDir || !existsSync(brainDir)) return [];
 
   const normBrief = briefPath ? resolve(briefPath).toLowerCase() : '';
   const items = [];
@@ -561,9 +523,10 @@ function collectBrainArtifacts(convId, briefPath) {
 
 function copyBrainArtifacts(sourceConvId, targetConvId) {
   if (!sourceConvId || !targetConvId || sourceConvId === targetConvId) return [];
-  const srcDir = join(APP_DATA, 'brain', sourceConvId);
-  if (!existsSync(srcDir)) return [];
-  const dstDir = join(APP_DATA, 'brain', targetConvId);
+  const srcPaths = findConversationPaths(sourceConvId);
+  const srcDir = srcPaths.brainConvDir;
+  if (!srcDir || !existsSync(srcDir)) return [];
+  const dstDir = join(srcPaths.appDataDir, 'brain', targetConvId);
   const copied = [];
   let entries = [];
   try {
@@ -590,111 +553,17 @@ function copyBrainArtifacts(sourceConvId, targetConvId) {
   return copied;
 }
 
-function unescapePbtxtString(raw) {
-  const bytes = [];
-  const s = String(raw || '');
-  for (let i = 0; i < s.length; i++) {
-    if (s[i] === '\\' && i + 1 < s.length) {
-      const next = s[i + 1];
-      if (/[0-7]/.test(next)) {
-        const oct = s.slice(i + 1, i + 4).match(/^[0-7]{1,3}/)[0];
-        bytes.push(parseInt(oct, 8) & 0xff);
-        i += oct.length;
-        continue;
-      }
-      const map = { n: 10, r: 13, t: 9, '"': 34, "'": 39, '\\': 92 };
-      if (map[next] !== undefined) {
-        bytes.push(map[next]);
-        i += 1;
-        continue;
-      }
-    }
-    const chBuf = Buffer.from(s[i], 'utf-8');
-    for (const b of chBuf) bytes.push(b);
-  }
-  return Buffer.from(bytes).toString('utf-8');
-}
-
 function parseSideQuestions(convId) {
-  if (!convId) return [];
-  const pbtxtPath = join(APP_DATA, 'annotations', `${convId}.pbtxt`);
-  if (!existsSync(pbtxtPath)) return [];
-  let text = '';
-  try {
-    text = readFileSync(pbtxtPath, 'utf-8');
-  } catch {
-    return [];
-  }
-
-  const ids = [];
-  const seen = new Set();
-  for (const m of text.matchAll(/side_question_cascade_ids\s*:\s*"((?:\\.|[^"\\])*)"/g)) {
-    const id = unescapePbtxtString(m[1]).trim();
-    if (id && !seen.has(id)) {
-      seen.add(id);
-      ids.push(id);
-    }
-  }
-  if (ids.length === 0) return [];
-
-  const titleMap = new Map();
-  for (const m of text.matchAll(/side_question_titles\s*:\s*\{[^}]*key\s*:\s*"((?:\\.|[^"\\])*)"[^}]*value\s*:\s*"((?:\\.|[^"\\])*)"[^}]*\}/g)) {
-    const k = unescapePbtxtString(m[1]).trim();
-    const v = unescapePbtxtString(m[2]).trim();
-    if (k) titleMap.set(k, v);
-  }
-
-  const results = [];
-  for (const sideId of ids.slice(0, 8)) {
-    const sideLogPath = join(APP_DATA, 'brain', sideId, '.system_generated', 'logs', 'transcript.jsonl');
-    const hasLog = existsSync(sideLogPath);
-    let userTurns = 0;
-    const questions = [];
-    let lastReply = '';
-
-    if (hasLog) {
-      try {
-        const lines = readFileSync(sideLogPath, 'utf-8').split('\n').filter(Boolean);
-        for (const line of lines) {
-          let o;
-          try {
-            o = JSON.parse(line);
-          } catch {
-            continue;
-          }
-          if (o.type === 'USER_INPUT') {
-            userTurns++;
-            const m = String(o.content || '').match(/<USER_REQUEST>\s*([\s\S]*?)\s*<\/USER_REQUEST>/);
-            if (m && m[1]) {
-              const cleaned = m[1].replace(/^@\[Quote\]\s*/i, '').replace(/\s+/g, ' ').trim();
-              if (cleaned) questions.push(truncateClean(cleaned, 200));
-            }
-          } else if (o.type === 'PLANNER_RESPONSE' && typeof o.content === 'string' && o.content.trim()) {
-            const norm = o.content.trim().replace(/\s+/g, ' ');
-            if (norm.length >= 40 || !lastReply) {
-              lastReply = truncateClean(norm, 500);
-            }
-          }
-        }
-      } catch {}
-    }
-
-    results.push({
-      id: sideId,
-      title: titleMap.get(sideId) || sideId.slice(0, 8),
-      logPath: hasLog ? sideLogPath : '',
-      userTurns,
-      recentQuestions: questions.slice(-2),
-      lastReply,
-    });
-  }
-
-  return results;
+  return detectSideQuestions(convId, { includeExcerpts: true });
 }
 
 function writeHandoffSummaryArtifact(targetConvId, info) {
   if (!targetConvId) return false;
-  const dstDir = join(APP_DATA, 'brain', targetConvId);
+  const srcPaths = findConversationPaths(info?.sourceConvId || targetConvId);
+  const dstDir = srcPaths.appDataDir
+    ? join(srcPaths.appDataDir, 'brain', targetConvId)
+    : findConversationPaths(targetConvId).brainConvDir;
+  if (!dstDir) return false;
   try {
     mkdirSync(dstDir, { recursive: true });
     const nowIso = new Date().toISOString();
@@ -770,9 +639,9 @@ function writeHandoffSummaryArtifact(targetConvId, info) {
 }
 
 function parseTranscript(convId) {
-  const logPath = join(APP_DATA, 'brain', convId, '.system_generated', 'logs', 'transcript.jsonl');
-  if (!existsSync(logPath)) {
-    throw new Error(`Transcript not found: ${logPath}`);
+  const { transcriptPath: logPath } = findConversationPaths(convId);
+  if (!logPath || !existsSync(logPath)) {
+    throw new Error(`Transcript not found for conversation: ${convId}`);
   }
   const lines = readFileSync(logPath, 'utf-8').split('\n').filter(Boolean);
   let lastModel = '';
@@ -917,44 +786,28 @@ function parseTranscript(convId) {
 
     if (Array.isArray(o.tool_calls)) {
       for (const tc of o.tool_calls) {
-        const name = tc.name || '';
-        const args = tc.args || {};
-        if ((name === 'write_file' || name === 'edit_file') && args.Path) {
-          const p = unquoteArg(args.Path);
-          editedFiles.delete(p);
-          editedFiles.set(p, name === 'write_file' ? 'write' : 'edit');
-        } else if (name === 'read_file' && args.Path) {
-          const p = unquoteArg(args.Path);
-          const sLine = unquoteArg(args.StartLine);
-          const eLine = unquoteArg(args.EndLine);
-          const range = sLine || eLine ? `L${sLine || 1}-${eLine || 'end'}` : 'full';
-          readFiles.delete(p);
-          readFiles.set(p, range);
-        } else if (name === 'run_command') {
-          const rawCmd = unquoteArg(args.CommandLine).replace(/\s+/g, ' ').trim();
+        const parsed = classifyToolCall(tc);
+        if ((parsed.kind === 'write' || parsed.kind === 'edit') && parsed.path) {
+          editedFiles.delete(parsed.path);
+          editedFiles.set(parsed.path, parsed.kind);
+        } else if (parsed.kind === 'read' && parsed.path) {
+          readFiles.delete(parsed.path);
+          readFiles.set(parsed.path, parsed.range);
+        } else if (parsed.kind === 'command') {
+          const rawCmd = parsed.commandLine.replace(/\s+/g, ' ').trim();
           if (rawCmd) lastRunCommandLine = rawCmd.slice(0, 220);
-          const sum = unquoteArg(args.toolSummary) || unquoteArg(args.CommandLine).split(/\r?\n/)[0].slice(0, 72);
-          if (sum) recentCommands.push(sum);
-        } else if (name === 'search_web' && args.query) {
-          const q = unquoteArg(args.query).replace(/\s+/g, ' ').trim().slice(0, 120);
-          if (q) webSearches.add(q);
-        } else if (name === 'ask_question' && args.questions) {
-          try {
-            const rawQ = unquoteArg(args.questions);
-            const parsedQ = typeof rawQ === 'string' ? JSON.parse(rawQ) : rawQ;
-            if (Array.isArray(parsedQ) && parsedQ.length > 0) {
-              pendingAskQuestions = parsedQ.map((item) => item.question || '').filter(Boolean).join(' ; ');
-            }
-          } catch {}
-        } else if (name === 'update_steps' && args.steps) {
-          const rawSteps = unquoteArg(args.steps);
-          try {
-            const parsed = typeof rawSteps === 'string' ? JSON.parse(rawSteps) : rawSteps;
-            if (Array.isArray(parsed) && parsed.length > 0) lastSteps = parsed;
-          } catch {}
-        } else if (name === 'update_focus' && args.focus) {
-          const f = unquoteArg(args.focus);
-          if (f) lastFocus = f;
+          if (parsed.summary) recentCommands.push(parsed.summary);
+        } else if (parsed.kind === 'search') {
+          for (const q of parsed.queries) {
+            const clean = q.slice(0, 120);
+            if (clean) webSearches.add(clean);
+          }
+        } else if (parsed.kind === 'ask_question' && parsed.questionsText) {
+          pendingAskQuestions = parsed.questionsText;
+        } else if (parsed.kind === 'update_steps' && parsed.steps.length > 0) {
+          lastSteps = parsed.steps;
+        } else if (parsed.kind === 'update_focus' && parsed.focus) {
+          lastFocus = parsed.focus;
         }
       }
     }
@@ -1056,7 +909,7 @@ async function main() {
     `[Auto-Handoff Summary from conversation ${convId}]`,
     `- Source context size: ~${Math.round(summary.lastTokens / 1000)}K tokens (${summary.userTurns} user turns)`,
     `- Source model: ${targetModel}`,
-    `- Full source transcript (for on-demand lookup via read_file if any detail is missing): ${summary.logPath}`,
+    `- Full source transcript (for on-demand lookup via read_file / view_file if any detail is missing): ${summary.logPath}`,
   ];
   if (summary.handoffChain.length > 1) {
     promptLines.push(`- Handoff chain: ${summary.handoffChain.join(' -> ')}`);
@@ -1171,7 +1024,7 @@ async function main() {
   promptLines.push(
     '',
     'NOTE ON PERMISSION MODE: Antigravity `ConversationService/CreateConversation` does not accept a per-conversation execution/review policy parameter (e.g. Turbo vs Request Review), so newly handed-off conversations start with the IDE global default permission mode. Remind the user briefly only if they ask or hit unexpected review prompts.',
-    'IMPORTANT: Re-read any modified/inspected file via read_file before quoting exact line numbers or applying edits. When the user refers to previous suggestions/proposals ("上一轮建议", "all items", etc.), check EVERY item in "## Last Substantive Assistant Reply" (and read the cited transcript line if truncated) rather than relying only on the short brief.',
+    'IMPORTANT: Re-read any modified/inspected file via read_file / view_file before quoting exact line numbers or applying edits. When the user refers to previous suggestions/proposals ("上一轮建议", "all items", etc.), check EVERY item in "## Last Substantive Assistant Reply" (and read the cited transcript line if truncated) rather than relying only on the short brief.',
     needsImmediateAction
       ? 'ACTION REQUIRED (DO NOT JUST ACKNOWLEDGE AND WAIT): The source session handed off before replying to the user\'s latest request and/or while background tasks were still running. In your VERY FIRST response, immediately answer/complete the unanswered user request and check or restart any interrupted background tasks listed above.'
       : 'Acknowledge receipt of this handoff briefly and wait for the user to continue.'
@@ -1277,7 +1130,9 @@ async function main() {
 
   // Record completion marker so context-guard will not trigger duplicate handoffs for this conversation
   try {
-    const scratchDir = join(APP_DATA, 'brain', convId, 'scratch');
+    const { brainConvDir } = findConversationPaths(convId);
+    const scratchDir = brainConvDir ? join(brainConvDir, 'scratch') : '';
+    if (!scratchDir) throw new Error('No brain dir');
     mkdirSync(scratchDir, { recursive: true });
     writeFileSync(
       join(scratchDir, '.handoff-done.json'),

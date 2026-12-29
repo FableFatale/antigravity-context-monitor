@@ -52,22 +52,18 @@
 
 ### 方式二 · 手动安装
 
-需要 **Node.js `>= 20`** 与 **Google Antigravity**。
+需要 **Node.js `>= 20`** 与 **Google Antigravity**（`mcp/dist/` 已预打包，无需再手动执行 `npm install`）：
 
 **Windows（PowerShell）：**
 
 ```powershell
 git clone https://github.com/FableFatale/antigravity-context-monitor.git "$env:USERPROFILE\.gemini\config\plugins\context-monitor"
-cd "$env:USERPROFILE\.gemini\config\plugins\context-monitor\mcp"
-npm install
 ```
 
 **macOS / Linux：**
 
 ```bash
 git clone https://github.com/FableFatale/antigravity-context-monitor.git ~/.gemini/config/plugins/context-monitor
-cd ~/.gemini/config/plugins/context-monitor/mcp
-npm install
 ```
 
 随后打开 **Antigravity → Plugins / Customizations** 启用 **Context & Cache Monitor**，即可通过以下方式进入：

@@ -52,22 +52,18 @@ Lis https://raw.githubusercontent.com/FableFatale/antigravity-context-monitor/ma
 
 ### Option B · Installation manuelle
 
-Prérequis : **Node.js `>= 20`** et **Google Antigravity**.
+Prérequis : **Node.js `>= 20`** et **Google Antigravity** (`mcp/dist/` est pré-packagé, aucun `npm install` requis).
 
 **Windows (PowerShell) :**
 
 ```powershell
 git clone https://github.com/FableFatale/antigravity-context-monitor.git "$env:USERPROFILE\.gemini\config\plugins\context-monitor"
-cd "$env:USERPROFILE\.gemini\config\plugins\context-monitor\mcp"
-npm install
 ```
 
 **macOS / Linux :**
 
 ```bash
 git clone https://github.com/FableFatale/antigravity-context-monitor.git ~/.gemini/config/plugins/context-monitor
-cd ~/.gemini/config/plugins/context-monitor/mcp
-npm install
 ```
 
 Ouvrez ensuite **Antigravity → Plugins / Customizations**, activez **Context & Cache Monitor**, puis ouvrez-le depuis :
@@ -82,11 +78,10 @@ Ouvrez le tiroir **Paramètres** en haut à droite pour choisir le comportement 
 
 | Mode | Comportement | Plateforme |
 | :--- | :--- | :--- |
-| **Confirmation Toast** (`toast_confirm`) | Affiche une notification discrète en bas à droite sans voler le focus. Cliquez sur **Compresser** pour envoyer `/compact`, ou **+20K** pour différer. | Windows |
-| **Compression automatique** (`ui_send`) | Attend que la session soit inactive, envoie `/compact` à la fenêtre Antigravity, puis restaure votre presse-papiers. | Windows |
-| **Garde douce Hook** (`hook_guard`) | Affiche un bandeau 0-token via le hook `PreInvocation` et incite l'agent à conclure l'étape en cours avant compression. | Windows / macOS / Linux |
-| **Blocage strict Hook** (`hook_block`) | Met en pause l'invocation suivante dès dépassement du seuil jusqu'à exécution de `/compact`. | Windows / macOS / Linux |
-| **Notification seule** (`notify`) | Copie `/compact` dans le presse-papiers et vous alerte sans toucher aux fenêtres. | Windows / macOS / Linux |
+| **Transfert auto non intrusif** (`auto_handoff`, **défaut**) | Sans toucher à la saisie ni au focus : l'agent rédige un résumé et ouvre une nouvelle session du même modèle via `ConversationService`. | Windows / macOS / Linux |
+| **Compression automatique** (`ui_send`) | Attend que la session soit inactive, envoie `/compact` à la fenêtre Antigravity, puis restaure votre presse-papiers. | Windows / macOS |
+| **Confirmation Toast** (`toast_confirm`) | Affiche une notification discrète / boîte de dialogue ; cliquez sur **Compresser** pour envoyer `/compact`, ou **+20K** pour différer. | Windows / macOS |
+| **Blocage strict Hook** (`hook_block`) | Sans toucher aux fenêtres : met en pause l'invocation suivante dès dépassement du seuil jusqu'à exécution de `/compact`. | Windows / macOS / Linux |
 
 ---
 

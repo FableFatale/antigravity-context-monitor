@@ -52,22 +52,18 @@ Lies https://raw.githubusercontent.com/FableFatale/antigravity-context-monitor/m
 
 ### Option B · Manuelle Installation
 
-Voraussetzungen: **Node.js `>= 20`** und **Google Antigravity**.
+Voraussetzungen: **Node.js `>= 20`** und **Google Antigravity** (`mcp/dist/` ist vorab gebündelt, kein `npm install` erforderlich).
 
 **Windows (PowerShell):**
 
 ```powershell
 git clone https://github.com/FableFatale/antigravity-context-monitor.git "$env:USERPROFILE\.gemini\config\plugins\context-monitor"
-cd "$env:USERPROFILE\.gemini\config\plugins\context-monitor\mcp"
-npm install
 ```
 
 **macOS / Linux:**
 
 ```bash
 git clone https://github.com/FableFatale/antigravity-context-monitor.git ~/.gemini/config/plugins/context-monitor
-cd ~/.gemini/config/plugins/context-monitor/mcp
-npm install
 ```
 
 Aktivieren Sie anschließend **Context & Cache Monitor** unter **Antigravity → Plugins / Customizations**:
@@ -82,11 +78,10 @@ Aktivieren Sie anschließend **Context & Cache Monitor** unter **Antigravity →
 
 | Modus | Verhalten | Plattform |
 | :--- | :--- | :--- |
-| **Desktop-Toast-Bestätigung** (`toast_confirm`) | Blendet unten rechts einen unaufdringlichen Toast ohne Fokusverlust ein. Ein Klick auf **Komprimieren** sendet `/compact`, **+20K** verschiebt einmalig. | Windows |
-| **Vollautomatik im Leerlauf** (`ui_send`) | Wartet die konfigurierte Leerlaufzeit ab, sendet `/compact` an das Antigravity-Fenster und stellt danach die Zwischenablage wieder her. | Windows |
-| **Hook-Hinweisschutz** (`hook_guard`) | Zeigt über den `PreInvocation`-Hook einen 0-Token-Hinweis im Chat und regt den Agenten zum sauberen Abschluss vor der Komprimierung an. | Windows / macOS / Linux |
-| **Hook-Blockade** (`hook_block`) | Pausiert den nächsten Modellaufruf nach Überschreiten der Schwelle, bis `/compact` ausgeführt wurde. | Windows / macOS / Linux |
-| **Nur Hinweis** (`notify`) | Kopiert `/compact` in die Zwischenablage und benachrichtigt Sie ohne Fensterinteraktion. | Windows / macOS / Linux |
+| **Nicht-invasives Auto-Handoff** (`auto_handoff`, **Standard**) | Ohne Eingabefeld- oder Fokusverlust: Der Agent erstellt ein Briefing und startet über `ConversationService` eine neue Sitzung mit demselben Modell. | Windows / macOS / Linux |
+| **Vollautomatik im Leerlauf** (`ui_send`) | Wartet die konfigurierte Leerlaufzeit ab, sendet `/compact` an das Antigravity-Fenster und stellt danach die Zwischenablage wieder her. | Windows / macOS |
+| **Desktop-Toast-Bestätigung** (`toast_confirm`) | Blendet einen Toast / Bestätigungsdialog ein. Ein Klick auf **Komprimieren** sendet `/compact`, **+20K** verschiebt einmalig. | Windows / macOS |
+| **Hook-Blockade** (`hook_block`) | Komplett fensterfrei: Pausiert den nächsten Modellaufruf nach Überschreiten der Schwelle, bis `/compact` ausgeführt wurde. | Windows / macOS / Linux |
 
 ---
 

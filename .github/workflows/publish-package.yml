@@ -23,16 +23,26 @@ jobs:
           registry-url: 'https://npm.pkg.github.com'
           scope: '@fablefatale'
 
-      - name: Verify version parity between package.json and plugin.json
+      - name: Verify version parity across package.json, plugin.json, and mcp/package.json
         run: |
           node -e "
             const pkg = require('./package.json');
             const plugin = require('./plugin.json');
-            if (pkg.version !== plugin.version) {
-              throw new Error('Version mismatch: package.json=' + pkg.version + ' vs plugin.json=' + plugin.version);
+            const mcpPkg = require('./mcp/package.json');
+            if (pkg.version !== plugin.version || pkg.version !== mcpPkg.version) {
+              throw new Error('Version mismatch: package.json=' + pkg.version + ' vs plugin.json=' + plugin.version + ' vs mcp/package.json=' + mcpPkg.version);
             }
             console.log('Verified version parity:', pkg.version);
           "
+
+      - name: Build pre-bundled MCP artifacts and remove mcp/node_modules
+        run: |
+          npm --prefix mcp ci
+          npm --prefix mcp run build
+          rm -rf mcp/node_modules
+
+      - name: Run integration tests (zero runtime mcp/node_modules)
+        run: npm test
 
       - name: Publish package to GitHub Packages
         run: npm publish

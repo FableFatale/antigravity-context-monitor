@@ -15,6 +15,11 @@
   "bugs": {
     "url": "https://github.com/FableFatale/antigravity-context-monitor/issues"
   },
+  "scripts": {
+    "build:mcp": "npm --prefix mcp run build",
+    "test": "node --test tests/official-integration.test.mjs",
+    "prepack": "node --check lib/paths.mjs && node --check lib/tool-calls.mjs && node --check lib/host-adapter.mjs && node --check sidecars/context-monitor/server.mjs && node --check mcp/server.mjs && node --check hooks/context-guard.mjs"
+  },
   "keywords": [
     "antigravity",
     "antigravity-plugin",
@@ -31,10 +36,15 @@
     "README.md",
     "LICENSE",
     "assets/",
+    "lib/",
     "hooks/",
     "mcp/package.json",
     "mcp/package-lock.json",
+    "mcp/build.mjs",
+    "mcp/bridge-client.mjs",
+    "mcp/sdk-vendor-entry.mjs",
     "mcp/server.mjs",
+    "mcp/dist/",
     "sidecars/",
     "skills/"
   ],

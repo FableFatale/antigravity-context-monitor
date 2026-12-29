@@ -55,7 +55,7 @@ Read https://raw.githubusercontent.com/FableFatale/antigravity-context-monitor/m
 
 ### Option B · Antigravity CLI (`agy`)
 
-Requires **Node.js `>= 20`**, **Git**, and the **Antigravity CLI (`agy`)**:
+Requires **Node.js `>= 20`**, **Git**, and the **Antigravity CLI (`agy`)**. Because `mcp/dist/` ships pre-bundled, no manual `npm install` inside `mcp/` is required:
 
 ```bash
 git clone https://github.com/FableFatale/antigravity-context-monitor.git
@@ -63,40 +63,20 @@ agy plugin validate ./antigravity-context-monitor
 agy plugin install ./antigravity-context-monitor
 ```
 
-Then install the MCP App server dependencies (if `mcp/node_modules` is not yet present):
-
-**Windows (PowerShell):**
-
-```powershell
-cd "$env:USERPROFILE\.gemini\config\plugins\context-monitor\mcp"
-npm install --omit=dev
-```
-
-**macOS / Linux:**
-
-```bash
-cd ~/.gemini/config/plugins/context-monitor/mcp
-npm install --omit=dev
-```
-
 ### Option C · Manual Installation (`git clone`)
 
-Requires **Node.js `>= 20`** and **Google Antigravity**.
+Requires **Node.js `>= 20`** and **Google Antigravity** (zero runtime `mcp/node_modules` required):
 
 **Windows (PowerShell):**
 
 ```powershell
 git clone https://github.com/FableFatale/antigravity-context-monitor.git "$env:USERPROFILE\.gemini\config\plugins\context-monitor"
-cd "$env:USERPROFILE\.gemini\config\plugins\context-monitor\mcp"
-npm install
 ```
 
 **macOS / Linux:**
 
 ```bash
 git clone https://github.com/FableFatale/antigravity-context-monitor.git ~/.gemini/config/plugins/context-monitor
-cd ~/.gemini/config/plugins/context-monitor/mcp
-npm install
 ```
 
 Then open **Antigravity → Plugins / Customizations**, enable **Context & Cache Monitor**, and launch it from:
@@ -107,24 +87,25 @@ Then open **Antigravity → Plugins / Customizations**, enable **Context & Cache
 
 ## Updating
 
-Your preferences and history stored in Antigravity's `plugin_data/context-monitor/` directory are always preserved across updates.
+Your preferences and history stored under `PLUGIN_DATA` (`plugin_data/context-monitor/`) are always preserved across updates.
 
-1. **In-App One-Click Update (Recommended)**:
-   Open the **Settings** drawer → **Plugin Version & Updates** → click **Check Updates** (on-demand only — zero background network calls) → click **Update Now**. For git-based installs, this runs `git pull --ff-only origin main`, refreshes `mcp/` dependencies if `mcp/package.json` changed, and prompts you to reload the plugin.
+1. **In-App Update Check (Recommended)**:
+   Click the version pill in the dashboard topbar (on-demand only — zero background network calls). Git-based installs run `git pull --ff-only origin main`; official `agy` CLI / npm installs copy the official update command for you.
 2. **Let Your AI Agent Update It**:
    ```text
    Read https://raw.githubusercontent.com/FableFatale/antigravity-context-monitor/main/llms.txt and update my installed Context & Cache Monitor plugin to the latest version.
    ```
-3. **Manual Git Pull**:
-   - **Windows (PowerShell)**:
+3. **Manual Update**:
+   - **Antigravity CLI**: `agy plugin install https://github.com/FableFatale/antigravity-context-monitor`
+   - **Git clone (Windows PowerShell)**:
      ```powershell
      git -C "$env:USERPROFILE\.gemini\config\plugins\context-monitor" pull --ff-only origin main
      ```
-   - **macOS / Linux**:
+   - **Git clone (macOS / Linux)**:
      ```bash
      git -C ~/.gemini/config/plugins/context-monitor pull --ff-only origin main
      ```
-   If `mcp/package.json` changed, run `npm install --omit=dev` inside `mcp/`, then reload **Context & Cache Monitor** in Antigravity.
+   Then reload **Context & Cache Monitor** in Antigravity. (Only run `npm --prefix mcp run build` if modifying `mcp/bridge-client.mjs` or `mcp/sdk-vendor-entry.mjs`.)
 
 ---
 

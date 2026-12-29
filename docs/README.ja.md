@@ -52,22 +52,18 @@ https://raw.githubusercontent.com/FableFatale/antigravity-context-monitor/main/l
 
 ### 方法 B · 手動インストール
 
-**Node.js `>= 20`** および **Google Antigravity** が必要です。
+**Node.js `>= 20`** および **Google Antigravity** が必要です（`mcp/dist/` は事前バンドル済みのため `npm install` は不要です）。
 
 **Windows (PowerShell):**
 
 ```powershell
 git clone https://github.com/FableFatale/antigravity-context-monitor.git "$env:USERPROFILE\.gemini\config\plugins\context-monitor"
-cd "$env:USERPROFILE\.gemini\config\plugins\context-monitor\mcp"
-npm install
 ```
 
 **macOS / Linux:**
 
 ```bash
 git clone https://github.com/FableFatale/antigravity-context-monitor.git ~/.gemini/config/plugins/context-monitor
-cd ~/.gemini/config/plugins/context-monitor/mcp
-npm install
 ```
 
 その後 **Antigravity → Plugins / Customizations** で **Context & Cache Monitor** を有効化し、以下から開きます：
@@ -82,11 +78,10 @@ npm install
 
 | モード | 動作内容 | 対応 OS |
 | :--- | :--- | :--- |
-| **デスクトップトースト確認** (`toast_confirm`) | フォーカスを奪わずに画面右下へ軽量トーストを表示。「確定」で即 `/compact` を送信、または `+20K` で一時延長。 | Windows |
-| **アイドル時自動圧縮** (`ui_send`) | セッションが指定秒数アイドルになると Antigravity ウィンドウへ `/compact` を自動送信し、クリップボードを復元。 | Windows |
-| **Hook ソフトガード** (`hook_guard`) | `PreInvocation` フック経由で 0-token インライン通知を表示し、大規模探索を避けて作業をまとめるよう案内。 | Windows / macOS / Linux |
-| **Hook ハードブロック** (`hook_block`) | しきい値超過時に次のモデル呼び出しを一時停止し、`/compact` 実行後に再開。 | Windows / macOS / Linux |
-| **通知のみ** (`notify`) | ウィンドウ操作を行わず、`/compact` をクリップボードへコピーして通知。 | Windows / macOS / Linux |
+| **非侵入自動引き継ぎ** (`auto_handoff`、**既定**) | 入力欄やフォーカスに触れず、Agent が引き継ぎブリーフを作成し `ConversationService` API で同モデルの新規セッションを開始します。 | Windows / macOS / Linux |
+| **フォアグラウンド自動送信 `/compact`** (`ui_send`) | アイドル時に Antigravity の入力欄へ `/compact` を自動送信し、クリップボードを復元します。 | Windows / macOS |
+| **デスクトップトースト確認** (`toast_confirm`) | 軽量トースト / 確認ダイアログを表示。クリックで即 `/compact` を送信、または `+20K` で一時延長します。 | Windows / macOS |
+| **Hook ハードブロック** (`hook_block`) | ウィンドウを一切操作せず、しきい値超過時に次のモデル呼び出しを一時停止します。`/compact` 実行後に再開します。 | Windows / macOS / Linux |
 
 ---
 
